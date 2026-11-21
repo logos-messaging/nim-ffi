@@ -11,8 +11,8 @@ public:
     //   poll():    serves what is waiting and returns at once; call it once per
     //             iteration or tick of a loop of your own, or, in a loop with descriptor
     //             watchers (Qt, libuv, asio, ...), when fd() is readable.
-    // Handlers must return quickly. host() is the underlying nim_ffi::Host, for
-    // reverse-call handlers (onReverseCall / reverseReply) and the slow-handler hook.
+    // Handlers must return quickly. host() is the underlying nim_ffi::Host, for the
+    // slow-handler hook and anything the typed API does not cover.
     // For epoll, kqueue and Windows wiring see nim_ffi_host.hpp.
     // One of these that shares its name with a method of the library is left out:
     // reach it through host(), which is ffiHost() when the library has a `host` method.
@@ -38,6 +38,7 @@ public:
 
 {{EMIT_METHODS}}
 {{REVERSE_NOTE}}
+{{REVERSE_METHODS}}
 private:
 {{STATIC_HOST}}
     using EventFn_ = std::function<void(const std::uint8_t*, std::size_t)>;
@@ -82,9 +83,11 @@ private:
         }
     }
 
-    {{CTX}}(std::unique_ptr<nim_ffi::Host> host, std::chrono::milliseconds timeout)
+{{REVERSE_DISPATCH}}
+    {{CTX}}(std::shared_ptr<nim_ffi::Host> host, std::chrono::milliseconds timeout)
         : timeout_(timeout), host_(std::move(host)) {
         host_->onEvent([this](std::uint64_t id, const std::uint8_t* p, std::size_t n) { dispatchEvent_(id, p, n); });
+{{REVERSE_HOOKUP}}
     }
 
     std::chrono::milliseconds timeout_;
@@ -92,6 +95,7 @@ private:
     std::vector<Listener_> listeners_;
     std::uint64_t nextListenerId_ = 0;
     std::condition_variable idle_;  // a run of a handler ended
+{{REVERSE_MEMBERS}}
     // Last, so the context is destroyed before the state its handlers use.
-    std::unique_ptr<nim_ffi::Host> host_;
+    std::shared_ptr<nim_ffi::Host> host_;
 };

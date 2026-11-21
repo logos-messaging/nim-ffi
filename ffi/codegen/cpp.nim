@@ -55,6 +55,12 @@ const
   PollPumpFdTpl = staticRead("templates/cpp/poll_pump_fd.hpp.tpl")
   PollListenerTpl = staticRead("templates/cpp/poll_listener.hpp.tpl")
   PollEmitNoteTpl = staticRead("templates/cpp/poll_emit_note.hpp.tpl")
+  PollResponderTpl = staticRead("templates/cpp/poll_responder.hpp.tpl")
+  PollReverseTpl = staticRead("templates/cpp/poll_reverse.hpp.tpl")
+  PollReverseNoargsTpl = staticRead("templates/cpp/poll_reverse_noargs.hpp.tpl")
+  PollReverseDispatchTpl = staticRead("templates/cpp/poll_reverse_dispatch.hpp.tpl")
+  PollReverseHookupTpl = staticRead("templates/cpp/poll_reverse_hookup.hpp.tpl")
+  PollReverseMembersTpl = staticRead("templates/cpp/poll_reverse_members.hpp.tpl")
   PollBuildCMakeTpl = staticRead("templates/cpp/poll_build.cmake.part")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
@@ -659,6 +665,10 @@ proc emitPollClient(
   )
   lines.add("")
 
+  if reverse.len > 0:
+    lines.add(PollResponderTpl.strip(leading = false))
+    lines.add("")
+
   var createMethods: seq[string] = @[]
   for ctor in ctors:
     createMethods.add(renderMemberDocComment(ctor.doc))
@@ -733,6 +743,30 @@ proc emitPollClient(
     )
     eventMethods.add("")
 
+  var reverseMethods: seq[string] = @[]
+  for r in reverse:
+    let methodTpl = if r.argsTypeName.len > 0: PollReverseTpl else: PollReverseNoargsTpl
+    let args =
+      if r.argsTypeName.len > 0:
+        nimTypeToCpp(r.argsTypeName)
+      else:
+        ""
+    let reply =
+      if r.replyTypeName.len > 0:
+        nimTypeToCpp(r.replyTypeName)
+      else:
+        "void"
+    reverseMethods.add(renderMemberDocComment(r.doc))
+    reverseMethods.add(
+      methodTpl.fillTpl(
+        ("{{PASCAL}}", capitalizeFirstLetter(r.nimProcName)),
+        ("{{WIRE}}", r.wireName),
+        ("{{ARGS}}", args),
+        ("{{REPLY}}", reply),
+      )
+    )
+    reverseMethods.add("")
+
   var reverseNote: seq[string] = @[]
   if reverse.len > 0:
     reverseNote.add(PollReverseNoteTpl.strip(leading = false, chars = {'\r', '\n'}))
@@ -755,6 +789,10 @@ proc emitPollClient(
           optionalBlock(PollStaticHostTpl.fillTpl(("{{LIB}}", libName)), hasStatic),
         ),
         ("{{REVERSE_NOTE}}\n", lineBlock(reverseNote)),
+        ("{{REVERSE_METHODS}}\n", lineBlock(reverseMethods)),
+        ("{{REVERSE_DISPATCH}}\n", if reverse.len > 0: PollReverseDispatchTpl else: ""),
+        ("{{REVERSE_HOOKUP}}\n", if reverse.len > 0: PollReverseHookupTpl else: ""),
+        ("{{REVERSE_MEMBERS}}\n", if reverse.len > 0: PollReverseMembersTpl else: ""),
         ("{{CTX}}", ctxTypeName),
         ("{{LIB}}", libName),
       )
