@@ -9,6 +9,22 @@ All notable changes to this project are documented in this file.
   `-d:ffiPollMode` library hands out to a host: the `PollResult` message and its
   `NIMFFI_MSG_*` kinds, the `NIMFFI_RET_*` codes and `nimffi_name_id()`. A test
   keeps it equal to `ffi/ret_codes.nim` and `ffi/ffi_msg.nim`.
+- **C++ host for poll mode** (`host/nim_ffi_host.hpp`). A header-only C++17
+  wrapper over `host/nim_ffi.h` that drains a context's message queue for you,
+  so C++ apps don't have to write that loop themselves. It never starts a thread.
+  - `call()` sends a request and waits for its reply on the calling thread;
+    `submit()` sends one and delivers the reply to a callback later.
+  - Events and reverse calls are handled by `runLoop()` (blocks until `stop()`,
+    for apps without an event loop) or `poll()` (handles what's waiting and
+    returns, for apps with their own loop; call it each tick or when `fd()` is
+    readable).
+  - `attach()` uses a context the library owns (e.g. its static context)
+    without destroying it.
+  - Handlers running longer than 50 ms trigger `onSlowHandler` (logs to stderr
+    by default; limit set with `setSlowHandlerLimit`), since they delay every
+    message behind them.
+  - Define `NIM_FFI_NO_RUNLOOP` to drop `runLoop()` and its `<poll.h>` /
+    `<windows.h>` include.
 - Under `-d:ffiPollMode` the generated `<lib>.h` declares the poll shape (the
   message, every export as `(ctx, req, len, id_out)`, the fixed exports, the
   codecs) instead of the callback ABI.
