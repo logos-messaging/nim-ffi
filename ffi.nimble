@@ -374,7 +374,8 @@ task genbindings_cpp, "Generate C++ bindings for the timer example":
   runOrQuit genBindingsCmd(nimFlagsOrc, timerSrc, "cpp")
   runOrQuit genBindingsCmd(nimFlagsRefc, timerSrc, "cpp")
 
-task genbindings_cpp_poll, "Generate the timer example's C++ bindings for the poll model":
+task genbindings_cpp_poll,
+  "Generate the timer example's C++ bindings for the poll model":
   # The same source as the callback bindings; only the model differs.
   runOrQuit genBindingsCmd(
     nimFlagsOrc & " -d:ffiPollMode", timerSrc, "cpp", "cpp_poll_bindings"
