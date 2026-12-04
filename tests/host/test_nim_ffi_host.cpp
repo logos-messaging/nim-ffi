@@ -1,6 +1,6 @@
 // nim_ffi::Host against a scripted fake library: no Nim involved, so the pump's own
 // behaviour (ordering, deadlines, late replies, reverse calls, closing) is pinned.
-#include "../../host/nim_ffi_host.hpp"
+#include "../../ffi/poll_host/cpp/nim_ffi_host.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -336,6 +336,20 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     h.stop();
     t.join();  // a stale flag would have ended the loop early; a lost stop would hang here
+  }
+  {  // reattach() moves an attached host on, and leaves an owned context alone
+    Host h(lib());
+    int first = 0, second = 0;
+    h.reattach(&first);
+    CHECK(h.ctx() == &first);
+    h.reattach(&second);
+    CHECK(h.ctx() == &second);
+    h.reattach(nullptr);
+    CHECK(!h.alive());
+    Host owner(lib());
+    up(owner);
+    owner.reattach(&first);
+    CHECK(owner.ctx() == &fakeCtx);
   }
   std::puts("ok");
   return 0;

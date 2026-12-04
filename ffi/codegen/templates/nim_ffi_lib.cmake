@@ -18,17 +18,23 @@ set(NIM_FFI_EXTRA_ARGS "" CACHE STRING "Extra nim c args, e.g. -d:useMalloc --pa
 # those settings; `file(GENERATE)` rewrites it only when its content changes.
 set(NIM_BUILD_STAMP "${CMAKE_CURRENT_BINARY_DIR}/${NIM_FFI_LIB}_build_config.stamp")
 file(GENERATE OUTPUT "${NIM_BUILD_STAMP}"
-     CONTENT "mm=${NIM_FFI_MM} args=${NIM_FFI_EXTRA_ARGS}\n")
+     CONTENT "mm=${NIM_FFI_MM} args=${NIM_FFI_EXTRA_ARGS} ${NIM_FFI_MODE_ARGS}\n")
 
 find_program(NIM_EXECUTABLE nim REQUIRED)
 
+# Where the dylib is built: the repository root unless the including CMakeLists says
+# otherwise (a build of the same library in another model needs its own file).
+if(NOT DEFINED NIM_FFI_LIB_OUT_DIR)
+    set(NIM_FFI_LIB_OUT_DIR "${REPO_ROOT}")
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    set(NIM_LIB_FILE "${REPO_ROOT}/lib${NIM_FFI_LIB}.dylib")
+    set(NIM_LIB_FILE "${NIM_FFI_LIB_OUT_DIR}/lib${NIM_FFI_LIB}.dylib")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    set(NIM_LIB_FILE "${REPO_ROOT}/${NIM_FFI_LIB}.dll")
-    set(NIM_IMPLIB_FILE "${REPO_ROOT}/${NIM_FFI_LIB}.lib")
+    set(NIM_LIB_FILE "${NIM_FFI_LIB_OUT_DIR}/${NIM_FFI_LIB}.dll")
+    set(NIM_IMPLIB_FILE "${NIM_FFI_LIB_OUT_DIR}/${NIM_FFI_LIB}.lib")
 else()
-    set(NIM_LIB_FILE "${REPO_ROOT}/lib${NIM_FFI_LIB}.so")
+    set(NIM_LIB_FILE "${NIM_FFI_LIB_OUT_DIR}/lib${NIM_FFI_LIB}.so")
 endif()
 
 # On Windows the default Nim toolchain (mingw gcc) doesn't emit an import
@@ -49,6 +55,7 @@ add_custom_command(
                 "--nimMainPrefix:lib${NIM_FFI_LIB}"
                 ${NIM_IMPLIB_PASSL}
                 ${NIM_FFI_EXTRA_ARGS}
+                ${NIM_FFI_MODE_ARGS}
                 "-o:${NIM_LIB_FILE}"
                 "${NIM_SRC}"
     WORKING_DIRECTORY "${REPO_ROOT}"
@@ -71,6 +78,14 @@ else()
     set_target_properties(${NIM_FFI_LIB} PROPERTIES IMPORTED_LOCATION "${NIM_LIB_FILE}")
 endif()
 add_dependencies(${NIM_FFI_LIB} ${NIM_FFI_LIB}_nim_lib)
+
+# Nim gives the dylib an @rpath install name. CMake reads it off the file, which a
+# first build has not produced at configure time, so it is declared here: CMake then
+# adds the build rpath itself, and drops it again on install.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_target_properties(${NIM_FFI_LIB} PROPERTIES
+        IMPORTED_SONAME "@rpath/lib${NIM_FFI_LIB}.dylib")
+endif()
 
 # Absolute path to the runtime library (DLL/dylib/so). Exposed via the cache so
 # consumers in other directories can stage the DLL next to their executable on

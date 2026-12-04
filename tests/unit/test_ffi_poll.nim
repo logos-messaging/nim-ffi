@@ -371,8 +371,12 @@ suite "event queue overflow":
         case got.kind
         of MsgNotRespondingQueueFull:
           check not replied
+          check cborDecode(got.payload, NotRespondingEvent).value.reason ==
+            NotRespondingReason.queueFull
           reports.inc()
         of MsgResponding:
+          check cborDecode(got.payload, RespondingEvent).value.reason ==
+            NotRespondingReason.queueFull
           recovered = true
         of MsgReply:
           check got.retCode == RET_OK
@@ -383,6 +387,15 @@ suite "event queue overflow":
       check reports == 1
       check replied
       check ctx.eventDrops().ringFull > 0
+
+suite "liveness payloads":
+  test "the written-out CBOR is what the encoder gives for each reason":
+    for reason in NotRespondingReason:
+      let encoded = cborEncode(NotRespondingEvent(reason: reason))
+      var text = newString(encoded.len)
+      for i, b in encoded:
+        text[i] = char(b)
+      check LivenessPayloads[reason] == text
 
 suite "replies through poll":
   test "a reply carries the id of its request and the CBOR return value":

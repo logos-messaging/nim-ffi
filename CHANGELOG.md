@@ -5,12 +5,19 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
-- **The C header of the poll-mode host.** `host/nim_ffi.h` declares what a
+- **Poll-mode liveness reports carry their `reason`.** The three liveness
+  messages now hold the CBOR of `{reason}`, and `nim_ffi::Host` hands them to
+  `onEvent` as `not_responding` and `responding`. `Host::reattach()` moves an
+  attached host to another context in one step.
+- **CMake knobs for the shared library build.** `nim_ffi_lib.cmake` takes
+  `NIM_FFI_MODE_ARGS` and `NIM_FFI_LIB_OUT_DIR`, and on macOS a first build
+  gets its build rpath.
+- **The C header of the poll-mode host.** `ffi/poll_host/c/nim_ffi.h` declares what a
   `-d:ffiPollMode` library hands out to a host: the `PollResult` message and its
   `NIMFFI_MSG_*` kinds, the `NIMFFI_RET_*` codes and `nimffi_name_id()`. A test
   keeps it equal to `ffi/ret_codes.nim` and `ffi/ffi_msg.nim`.
-- **C++ host for poll mode** (`host/nim_ffi_host.hpp`). A header-only C++17
-  wrapper over `host/nim_ffi.h` that drains a context's message queue for you,
+- **C++ host for poll mode** (`ffi/poll_host/cpp/nim_ffi_host.hpp`). A header-only C++17
+  wrapper over `ffi/poll_host/c/nim_ffi.h` that drains a context's message queue for you,
   so C++ apps don't have to write that loop themselves. It never starts a thread.
   - `call()` sends a request and waits for its reply on the calling thread;
     `submit()` sends one and delivers the reply to a callback later.
@@ -67,8 +74,8 @@ All notable changes to this project are documented in this file.
   and emits its own pair, so a `responding` ends only its own reason. The CBOR
   payload gains a `reason` field; a decoder that rejects unknown fields must
   update. Poll mode already had separate `not_responding` kinds
-  (`MsgNotRespondingHeartbeat`, `MsgNotRespondingQueueFull`), but its one
-  `MsgResponding` kind does not say which reason ends.
+  (`MsgNotRespondingHeartbeat`, `MsgNotRespondingQueueFull`); its one
+  `MsgResponding` kind names the reason that ends in its payload.
 - **C++: declared event listeners keep the first letter of the event name.**
   An `{.ffiEvent.}` name with no `On` prefix lost its first two letters:
   `fooBar` gave `addOnOBarListener`. It now gives `addOnFooBarListener`. A name with
