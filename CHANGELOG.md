@@ -7,7 +7,8 @@ All notable changes to this project are documented in this file.
 ### Added
 - **Poll-mode liveness reports carry their `reason`.** The three liveness
   messages now hold the CBOR of `{reason}`, and `nim_ffi::Host` hands them to
-  `onEvent` as `not_responding` and `responding`.
+  `onEvent` as `not_responding` and `responding`. `Host::reattach()` moves an
+  attached host to another context in one step.
 - **The C header of the poll-mode host.** `ffi/poll_host/c/nim_ffi.h` declares what a
   `-d:ffiPollMode` library hands out to a host: the `PollResult` message and its
   `NIMFFI_MSG_*` kinds, the `NIMFFI_RET_*` codes and `nimffi_name_id()`. A test

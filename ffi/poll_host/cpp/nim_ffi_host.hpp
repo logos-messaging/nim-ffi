@@ -167,6 +167,17 @@ class Host {
     return true;
   }
 
+  // Moves an attach()ed host on to `token`, the context the library names now (null:
+  // none). One step under the lock, so threads that race here cannot drop each
+  // other's attach. A host that already serves `token`, or owns its context, stays.
+  void reattach(void* token) {
+    if (ctx_.load() == token) return;  // the usual case: do not wait for a call in flight
+    std::lock_guard<std::recursive_mutex> lock(lock_);
+    if (ctx_ == token || (ctx_ && owned_)) return;
+    if (ctx_.exchange(nullptr)) failPending(NIMFFI_RET_CLOSED, "context replaced");
+    attach(token);
+  }
+
   void destroy() {
     std::lock_guard<std::recursive_mutex> lock(lock_);
     if (void* c = ctx_.exchange(nullptr)) {
