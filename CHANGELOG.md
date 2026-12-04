@@ -9,6 +9,9 @@ All notable changes to this project are documented in this file.
   messages now hold the CBOR of `{reason}`, and `nim_ffi::Host` hands them to
   `onEvent` as `not_responding` and `responding`. `Host::reattach()` moves an
   attached host to another context in one step.
+- **CMake knobs for the shared library build.** `nim_ffi_lib.cmake` takes
+  `NIM_FFI_MODE_ARGS` and `NIM_FFI_LIB_OUT_DIR`, and on macOS a first build
+  gets its build rpath.
 - **The C header of the poll-mode host.** `ffi/poll_host/c/nim_ffi.h` declares what a
   `-d:ffiPollMode` library hands out to a host: the `PollResult` message and its
   `NIMFFI_MSG_*` kinds, the `NIMFFI_RET_*` codes and `nimffi_name_id()`. A test
