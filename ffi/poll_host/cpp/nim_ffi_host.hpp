@@ -93,7 +93,8 @@ struct Reply {
 
 class Host {
  public:
-  // An event: its wire name id and its payload, borrowed for the call.
+  // An event: its wire name id and its payload, borrowed for the call. The liveness
+  // messages arrive here too, named "not_responding" and "responding".
   using EventHandler = std::function<void(uint64_t name_id, const uint8_t* payload, size_t len)>;
   // A question from the library: answer it, from any thread, with reverseReply.
   using ReverseHandler =
@@ -418,6 +419,12 @@ class Host {
     }
   }
 
+  void event(uint64_t name_id, const PollResult* m) {
+    if (on_event_) {
+      timed("an event handler", [&] { on_event_(name_id, m->payload, m->len); });
+    }
+  }
+
   void dispatch(const PollResult* m) {
     switch (m->kind) {
       case NIMFFI_MSG_REPLY:
@@ -430,9 +437,14 @@ class Host {
         }
         break;
       case NIMFFI_MSG_EVENT:
-        if (on_event_) {
-          timed("an event handler", [&] { on_event_(m->name_id, m->payload, m->len); });
-        }
+        event(m->name_id, m);
+        break;
+      case NIMFFI_MSG_NOT_RESPONDING_HEARTBEAT:
+      case NIMFFI_MSG_NOT_RESPONDING_QUEUE_FULL:
+        event(nimffi_name_id("not_responding"), m);
+        break;
+      case NIMFFI_MSG_RESPONDING:
+        event(nimffi_name_id("responding"), m);
         break;
       case NIMFFI_MSG_REVERSE_CALL:
         if (on_reverse_) {
@@ -446,7 +458,7 @@ class Host {
         markClosed();  // waiters see NIMFFI_RET_CLOSED
         break;
       default:
-        break;  // STALE and the liveness ticks: the deadline decides
+        break;  // STALE: the deadline decides
     }
   }
 

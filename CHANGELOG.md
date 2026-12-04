@@ -5,6 +5,9 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Poll-mode liveness reports carry their `reason`.** The three liveness
+  messages now hold the CBOR of `{reason}`, and `nim_ffi::Host` hands them to
+  `onEvent` as `not_responding` and `responding`.
 - **The C header of the poll-mode host.** `ffi/poll_host/c/nim_ffi.h` declares what a
   `-d:ffiPollMode` library hands out to a host: the `PollResult` message and its
   `NIMFFI_MSG_*` kinds, the `NIMFFI_RET_*` codes and `nimffi_name_id()`. A test
@@ -67,8 +70,8 @@ All notable changes to this project are documented in this file.
   and emits its own pair, so a `responding` ends only its own reason. The CBOR
   payload gains a `reason` field; a decoder that rejects unknown fields must
   update. Poll mode already had separate `not_responding` kinds
-  (`MsgNotRespondingHeartbeat`, `MsgNotRespondingQueueFull`), but its one
-  `MsgResponding` kind does not say which reason ends.
+  (`MsgNotRespondingHeartbeat`, `MsgNotRespondingQueueFull`); its one
+  `MsgResponding` kind names the reason that ends in its payload.
 - **C++: declared event listeners keep the first letter of the event name.**
   An `{.ffiEvent.}` name with no `On` prefix lost its first two letters:
   `fooBar` gave `addOnOBarListener`. It now gives `addOnFooBarListener`. A name with
