@@ -16,6 +16,9 @@ const CppPtrType* = "uint64_t"
 ## Trailing param of every call that can't inherit the calls view's `timeout_`.
 const CppTimeoutParam = "std::chrono::milliseconds timeout = std::chrono::seconds{30}"
 
+## The poll context's forwards to its host, each a `//@pump_<name>` template section.
+const PollPumpMembers = ["runLoop", "poll", "stop", "fd"]
+
 const
   HeaderPreludeTpl = staticRead("templates/cpp/header_prelude.hpp.tpl")
   ResultTpl = staticRead("templates/cpp/result.hpp.tpl")
@@ -34,6 +37,15 @@ const
   ReverseTrampolineTpl = staticRead("templates/cpp/reverse_trampoline.hpp.tpl")
   ReverseInvokeTpl = staticRead("templates/cpp/reverse_invoke.hpp.tpl")
   ReverseInvokeNoArgsTpl = staticRead("templates/cpp/reverse_invoke_no_args.hpp.tpl")
+  # The poll-mode host runtime, shipped beside a generated header that includes it.
+  PollHostHeaderTpl = staticRead("../poll_host/cpp/nim_ffi_host.hpp")
+  PollHostCHeaderTpl = staticRead("../poll_host/c/nim_ffi.h")
+  # A Windows checkout has CRLF, which the `{{NAME}}\n` patterns would not match.
+  PollExportsTpl =
+    staticRead("templates/cpp/poll_exports.hpp.tpl").replace("\r\n", "\n")
+  PollContextTpl =
+    staticRead("templates/cpp/poll_context.hpp.tpl").replace("\r\n", "\n")
+  PollItemsTpl = staticRead("templates/cpp/poll_items.hpp.tpl")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
   if not hasListeners:
@@ -157,6 +169,11 @@ proc cppBracedInit(structName: string, fieldNames: seq[string]): string =
   ## C++ braced-init for a Req struct, e.g. `TimerEchoReq{message, count}`.
   return structName & "{" & fieldNames.join(", ") & "}"
 
+func listenerName(ev: FFIEventMeta): string =
+  let stem = capitalizeFirstLetter(ev.nimProcName)
+  return "addOn" & (if stem.startsWith("On"): stem.substr(2)
+  else: stem) & "Listener"
+
 proc emitEventDispatcher(
     lines: var seq[string], ctxTypeName, libName: string, events: seq[FFIEventMeta]
 ) =
@@ -171,9 +188,7 @@ proc emitEventDispatcher(
   lines.add("    struct ListenerHandle { std::uint64_t id = 0; };")
   lines.add("")
   for ev in events:
-    let stem = capitalizeFirstLetter(ev.nimProcName)
-    let methodName =
-      "addOn" & (if stem.startsWith("On"): stem.substr(2) else: stem) & "Listener"
+    let methodName = listenerName(ev)
     lines.add(renderMemberDocComment(ev.doc))
     lines.add(
       "    ListenerHandle $1(std::function<void(const $2&)> handler) {" %
@@ -297,6 +312,27 @@ func reverseImplFnType(r: FFIReverseMeta): string =
   else:
     "std::function<void($1, const $2&)>" % [reverseCallStruct(r), argsCpp]
 
+proc reverseEmitMethod(rev: FFIReverseEventMeta, libName, ctxPtr: string): seq[string] =
+  ## The doc comment and the typed `emit<Name>` of a `{.ffiReverseEvent.}`.
+  var params: seq[string] = @[]
+  var names: seq[string] = @[]
+  for p in rev.params:
+    params.add("const $1& $2" % [nimTypeToCpp(p.typeName), p.name])
+    names.add(p.name)
+  var lines = renderMemberDocComment(rev.doc)
+  lines.add(
+    ReverseEmitTpl.fillTpl(
+      ("{{PASCAL}}", capitalizeFirstLetter(rev.nimProcName)),
+      ("{{PARAMS}}", params.join(", ")),
+      ("{{PAYLOAD}}", cppBracedInit(rev.reqTypeName, names)),
+      ("{{LIB}}", libName),
+      ("{{WIRE}}", rev.wireName),
+      ("{{CTX_PTR}}", ctxPtr),
+    )
+  )
+  lines.add("")
+  return lines
+
 proc emitReverseApi(
     lines: var seq[string],
     ctxTypeName, libName: string,
@@ -347,22 +383,7 @@ proc emitReverseApi(
   if reverseEvents.len > 0:
     lines.add("    // ── Reverse FFI: host-emitted events (fire-and-forget) ──")
     for rev in reverseEvents:
-      var params: seq[string] = @[]
-      var names: seq[string] = @[]
-      for p in rev.params:
-        params.add("const $1& $2" % [nimTypeToCpp(p.typeName), p.name])
-        names.add(p.name)
-      lines.add(renderMemberDocComment(rev.doc))
-      lines.add(
-        ReverseEmitTpl.fillTpl(
-          ("{{PASCAL}}", capitalizeFirstLetter(rev.nimProcName)),
-          ("{{PARAMS}}", params.join(", ")),
-          ("{{PAYLOAD}}", cppBracedInit(rev.reqTypeName, names)),
-          ("{{LIB}}", libName),
-          ("{{WIRE}}", rev.wireName),
-        )
-      )
-      lines.add("")
+      lines.add(reverseEmitMethod(rev, libName, "ptr_"))
 
 proc emitReverseMachinery(
     lines: var seq[string], ctxTypeName: string, reverse: seq[FFIReverseMeta]
@@ -539,6 +560,208 @@ proc emitTypes(lines: var seq[string], types: seq[FFITypeMeta]) =
     emitStructCborCodec(lines, t.name, fields)
     lines.add("")
 
+func pickSections(tpl: string, keep: openArray[string]): string =
+  ## A `//@name` line opens a section kept only when `name` is in `keep`; `//@end`
+  ## closes it. The marker lines themselves never reach the output.
+  var kept: seq[string] = @[]
+  var skipping = false
+  for line in tpl.strip(leading = false).splitLines():
+    let marker = line.strip()
+    if marker == "//@end":
+      skipping = false
+    elif marker.startsWith("//@"):
+      skipping = marker[3 ..^ 1] notin keep
+    elif not skipping:
+      kept.add(line)
+  return kept.join("\n")
+
+func templateItem(tpl, name: string): string =
+  ## The text under `//@@name` up to the next `//@@` line, in a template of several items.
+  var item: seq[string] = @[]
+  var inside = false
+  for line in tpl.strip(leading = false).splitLines():
+    if line.startsWith("//@@"):
+      inside = line[4 ..^ 1] == name
+    elif inside:
+      item.add(line)
+  return item.join("\n")
+
+func lineBlock(fragment: seq[string]): string =
+  ## What fills a `{{NAME}}` line of a template: whole lines, or nothing.
+  if fragment.len == 0:
+    return ""
+  return fragment.join("\n") & "\n"
+
+func pollProcDecl(p: FFIProcMeta): string =
+  case p.kind
+  of FFIKind.FFI:
+    "int $1(void* ctx, const uint8_t* req_cbor, size_t req_cbor_len, uint64_t* req_id_out);" %
+      [p.procName]
+  of FFIKind.STATIC:
+    "int $1(const uint8_t* req_cbor, size_t req_cbor_len, uint64_t* req_id_out);" %
+      [p.procName]
+  of FFIKind.CTOR:
+    "int $1(const uint8_t* req_cbor, size_t req_cbor_len, void** ctx_out, uint64_t* req_id_out);" %
+      [p.procName]
+  of FFIKind.DTOR:
+    "int $1(void* ctx);" % [p.procName]
+
+func cppParams(p: FFIProcMeta): seq[string] =
+  ## `const T& name` for each parameter of a proc.
+  var params: seq[string] = @[]
+  for ep in p.extraParams:
+    let cppType =
+      if ep.ridesAsPtr():
+        CppPtrType
+      else:
+        nimTypeToCpp(ep.typeName)
+    params.add("const $1& $2" % [cppType, ep.name])
+  return params
+
+func paramNames(p: FFIProcMeta): seq[string] =
+  var names: seq[string] = @[]
+  for ep in p.extraParams:
+    names.add(ep.name)
+  return names
+
+proc emitPollClient(
+    lines: var seq[string],
+    procs: seq[FFIProcMeta],
+    libName: string,
+    events: seq[FFIEventMeta],
+    reverse: seq[FFIReverseMeta],
+    reverseEvents: seq[FFIReverseEventMeta],
+) =
+  ## The `-d:ffiPollMode` client: the poll-shaped C declarations and one typed
+  ## context class over `nim_ffi::Host` (ffi/poll_host/cpp/nim_ffi_host.hpp), which does the
+  ## pumping. A method encodes its request, calls the export through `Host::call`
+  ## and decodes the reply; an event handler is matched by name id. The C++ lives
+  ## in templates/cpp/poll_*.tpl; this fills in what depends on the library's procs.
+  let classified = classifyProcs(procs)
+  let ctors = classified.ctors
+  let ctxTypeName = libTypeName(ctors, libName) & "Ctx"
+
+  var procDecls: seq[string] = @[]
+  for p in procs:
+    procDecls.add(renderBlockDocComment(p.doc))
+    procDecls.add(pollProcDecl(p))
+  var emitMethods: seq[string] = @[]
+  for rev in reverseEvents:
+    procDecls.add(renderBlockDocComment(rev.doc))
+    procDecls.add(
+      "int $1_emit_$2(void* ctx, const uint8_t* payload_cbor, size_t payload_len);" %
+        [libName, rev.wireName]
+    )
+    emitMethods.add(reverseEmitMethod(rev, libName, "host_->ctx()"))
+  lines.add(
+    PollExportsTpl
+      .multiReplace(
+        ("{{PROC_DECLS}}\n", lineBlock(procDecls)),
+        ("{{SHUTDOWN_DOC}}", renderBlockDocComment(ShutdownDoc).join("\n")),
+        ("{{LIB}}", libName),
+      )
+      .strip(leading = false)
+  )
+  lines.add("")
+
+  var createMethods: seq[string] = @[]
+  for ctor in ctors:
+    let ret = "Result<std::unique_ptr<$1>>" % [ctxTypeName]
+    createMethods.add(renderMemberDocComment(ctor.doc))
+    createMethods.add(
+      templateItem(PollItemsTpl, "create").multiReplace(
+        ("{{RET}}", ret),
+        ("{{NAME}}", "create"),
+        ("{{PARAMS}}", (cppParams(ctor) & CppTimeoutParam).join(", ")),
+        ("{{REQ}}", cppBracedInit(reqStructName(ctor), paramNames(ctor))),
+        ("{{PROC}}", ctor.procName),
+        ("{{CTX}}", ctxTypeName),
+        ("{{LIB}}", libName),
+      )
+    )
+    createMethods.add("")
+
+  var methods: seq[string] = @[]
+  var hasStatic = false
+  var methodNames: seq[string] = @[]
+  for m in classified.replyProcs():
+    let isStatic = m.isStatic()
+    hasStatic = hasStatic or isStatic
+    let value =
+      if m.returnRidesAsPtr():
+        CppPtrType
+      else:
+        nimTypeToCpp(m.returnTypeName)
+    # A static has no ctx to inherit `timeout_` from, so it takes its own `timeout`.
+    let params =
+      if isStatic:
+        (cppParams(m) & CppTimeoutParam).join(", ")
+      else:
+        cppParams(m).join(", ")
+    methodNames.add(stripLibPrefix(m.procName, libName))
+    methods.add(renderMemberDocComment(m.doc))
+    methods.add(
+      templateItem(PollItemsTpl, "method").multiReplace(
+        ("{{STATIC}}", if isStatic: "static " else: ""),
+        ("{{CONST}}", if isStatic: "" else: " const"),
+        ("{{RET}}", "Result<" & value & ">"),
+        ("{{VALUE}}", value),
+        ("{{NAME}}", stripLibPrefix(m.procName, libName)),
+        ("{{PARAMS}}", params),
+        ("{{REQ}}", cppBracedInit(reqStructName(m), paramNames(m))),
+        ("{{HOST}}", if isStatic: "staticHost_()" else: "(*host_)"),
+        ("{{PROC}}", m.procName),
+        ("{{TIMEOUT}}", if isStatic: "timeout" else: "timeout_"),
+      )
+    )
+    methods.add("")
+
+  var eventMethods: seq[string] = @[]
+  for ev in events:
+    eventMethods.add(renderMemberDocComment(ev.doc))
+    eventMethods.add(
+      templateItem(PollItemsTpl, "listener").multiReplace(
+        ("{{NAME}}", listenerName(ev)),
+        ("{{PAYLOAD}}", ev.payloadTypeName),
+        ("{{WIRE}}", ev.wireName),
+      )
+    )
+    eventMethods.add("")
+
+  var keep: seq[string] = @[]
+  # The library keeps its names: a forward that clashes would shadow its method.
+  for member in PollPumpMembers:
+    if member notin methodNames:
+      keep.add("pump_" & member)
+  # The accessor is the way to what was left out, so it is renamed instead.
+  keep.add(if "host" in methodNames: "pump_ffiHost" else: "pump_host")
+  if events.len > 0:
+    keep.add("events")
+  if reverse.len > 0:
+    keep.add("reverse")
+  if reverseEvents.len > 0:
+    keep.add("emit")
+  if hasStatic:
+    keep.add("static")
+
+  lines.add("// ============================================================")
+  lines.add("// High-level C++ context class (poll mode)")
+  lines.add("// ============================================================")
+  lines.add("")
+  lines.add(
+    pickSections(PollContextTpl, keep)
+      .multiReplace(
+        ("{{CREATE_METHODS}}\n", lineBlock(createMethods)),
+        ("{{METHODS}}\n", lineBlock(methods)),
+        ("{{EVENT_METHODS}}\n", lineBlock(eventMethods)),
+        ("{{EMIT_METHODS}}\n", lineBlock(emitMethods)),
+        ("{{CTX}}", ctxTypeName),
+        ("{{LIB}}", libName),
+      )
+      .strip(leading = false)
+  )
+  lines.add("")
+
 proc generateCppHeader*(
     procs: seq[FFIProcMeta],
     declaredTypes: seq[FFITypeMeta],
@@ -553,6 +776,8 @@ proc generateCppHeader*(
   var lines: seq[string] = @[]
 
   lines.add(HeaderPreludeTpl.replace("{{RET_CODES}}", cRetCodeDefines()))
+  when defined(ffiPollMode):
+    lines.add("#include \"nim_ffi_host.hpp\"")
   if reverse.len > 0 or reverseEvents.len > 0:
     lines.add(cppRetNameFn())
   if events.len > 0:
@@ -631,6 +856,10 @@ proc generateCppHeader*(
       fields.add((ep.name, cppType))
     emitStructCborCodec(lines, reqName, fields)
     lines.add("")
+
+  when defined(ffiPollMode):
+    emitPollClient(lines, procs, libName, events, reverse, reverseEvents)
+    return lines.join("\n")
 
   lines.add("// ============================================================")
   lines.add("// C FFI declarations")
@@ -838,11 +1067,21 @@ proc generateCppHeader*(
 
   return lines.join("\n")
 
+const PollBuildCMake =
+  """# These bindings expect the library built for the poll model, and in this build
+# tree: the callback model's build of the same library has the same file name.
+# Plain variables, not cache ones: other bindings in the project keep their model.
+set(NIM_FFI_MODE_ARGS -d:ffiPollMode)
+set(NIM_FFI_LIB_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+"""
+
 proc generateCppCMakeLists*(libName: string, nimSrcRelPath: string): string =
   let src = nimSrcRelPath.replace("\\", "/")
+  let pollBuild = when defined(ffiPollMode): PollBuildCMake else: ""
   return CMakeListsTpl.multiReplace(
     ("{{LIB}}", libName),
     ("{{SRC}}", src),
+    ("{{POLL_BUILD}}", pollBuild),
     ("{{FIND_REPO_ROOT}}", FindRepoRootTpl.strip(leading = false)),
   )
 
@@ -862,6 +1101,9 @@ proc generateCppBindings*(
     buildPath(outputDir, libName & ".hpp"),
     generateCppHeader(procs, types, libName, events, consts, reverse, reverseEvents),
   )
+  when defined(ffiPollMode):
+    writeOutputFile(buildPath(outputDir, "nim_ffi_host.hpp"), PollHostHeaderTpl)
+    writeOutputFile(buildPath(outputDir, "nim_ffi.h"), PollHostCHeaderTpl)
   writeOutputFile(
     buildPath(outputDir, "CMakeLists.txt"),
     generateCppCMakeLists(libName, nimSrcRelPath),

@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **A typed C++ client for the poll mode.** Under `-d:ffiPollMode` the C++
+  generator emits the poll-shaped declarations and a `<Lib>Ctx` class over
+  `nim_ffi::Host`: `create(...)`, one typed method per proc (static procs go
+  through a host attached to the library's static context), a typed
+  `addOn<Event>Listener` per event (the liveness events included), a typed
+  `emit<Name>` per `{.ffiReverseEvent.}`, and `runLoop()`, `poll()`, `stop()`,
+  `fd()` and `host()` forwarded from the host; a library method with one of
+  those names takes it, and the forward is left out (`host()` becomes
+  `ffiHost()`). `removeEventListener` waits for a run of the handler on another
+  thread, unless it is called from inside a handler. Methods return errors that
+  name the call, and an event payload that cannot be decoded is reported on
+  stderr. It also writes `nim_ffi_host.hpp` and `nim_ffi.h` beside the header,
+  and its `CMakeLists.txt` builds the library with `-d:ffiPollMode` in the build
+  tree.
 - **Poll-mode liveness reports carry their `reason`.** The three liveness
   messages now hold the CBOR of `{reason}`, and `nim_ffi::Host` hands them to
   `onEvent` as `not_responding` and `responding`. `Host::reattach()` moves an
