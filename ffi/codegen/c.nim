@@ -1031,7 +1031,7 @@ proc generateCLibHeader*(
   when defined(ffiPollMode):
     # Poll mode: every export answers with a message read from `<lib>_poll`, so
     # the header declares that message instead of the callback wrappers; a host
-    # brings its own loop (see `host/`).
+    # brings its own loop (see `ffi/poll_host/`).
     lines.add("/* ============================================================ */")
     lines.add("/* The poll mode: every export submits a CBOR request (a map    */")
     lines.add("/* keyed by the proc's parameter names) and, when it returns     */")
