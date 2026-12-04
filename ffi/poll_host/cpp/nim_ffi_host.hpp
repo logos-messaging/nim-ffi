@@ -158,24 +158,24 @@ class Host {
 
   // Serves an existing context the library owns (`<lib>_static_ctx()`) instead of
   // creating one: destroy() and the destructor then leave it alone. False when
-  // this host already has a context or `token` is null.
-  bool attach(void* token) {
+  // this host already has a context or `ctx` is null.
+  bool attach(void* ctx) {
     std::lock_guard<std::recursive_mutex> lock(lock_);
-    if (ctx_ || !token) return false;
+    if (ctx_ || !ctx) return false;
     owned_ = false;
-    ctx_ = token;
+    ctx_ = ctx;
     return true;
   }
 
-  // Moves an attach()ed host on to `token`, the context the library names now (null:
+  // Moves an attach()ed host on to `ctx`, the context the library names now (null:
   // none). One step under the lock, so threads that race here cannot drop each
-  // other's attach. A host that already serves `token`, or owns its context, stays.
-  void reattach(void* token) {
-    if (ctx_.load() == token) return;  // the usual case: do not wait for a call in flight
+  // other's attach. A host that already serves `ctx`, or owns its context, stays.
+  void reattach(void* ctx) {
+    if (ctx_.load() == ctx) return;  // the usual case: do not wait for a call in flight
     std::lock_guard<std::recursive_mutex> lock(lock_);
-    if (ctx_ == token || (ctx_ && owned_)) return;
+    if (ctx_ == ctx || (ctx_ && owned_)) return;
     if (ctx_.exchange(nullptr)) failPending(NIMFFI_RET_CLOSED, "context replaced");
-    attach(token);
+    attach(ctx);
   }
 
   void destroy() {
