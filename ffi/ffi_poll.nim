@@ -4,7 +4,7 @@
 
 import std/[atomics, locks, monotimes, times]
 import chronos/timer
-import ./ffi_context, ./ffi_msg, ./ffi_wake, ./ret_codes
+import ./ffi_context, ./ffi_msg, ./ffi_wake, ./ret_codes, ./liveness_events
 import ./poll_ffi_reverse
 
 const
@@ -18,6 +18,11 @@ const QuarantineReasons = block:
   for failure in RecycleFailure:
     texts[failure] = reason(failure)
   texts
+
+const LivenessPayloads*: array[NotRespondingReason, string] = [
+  # The CBOR of `{"reason": ...}`, written out: the poller must not build a Nim string.
+  "\xA1\x66reason\x69heartbeat", "\xA1\x66reason\x69queueFull",
+]
 
 proc fill(
     msg: ptr ptr PollResult,
@@ -48,6 +53,21 @@ proc fill(
     len: csize_t(max(len, 0)),
   )
   msg[] = addr outb.heldMsg[outb.heldMsgSlot]
+
+proc fillLiveness(
+    msg: ptr ptr PollResult,
+    outb: var FFIOutbound,
+    kind: uint32,
+    reason: NotRespondingReason,
+) =
+  let payload = cstring(LivenessPayloads[reason])
+  fill(
+    msg,
+    outb,
+    kind,
+    payload = cast[pointer](payload),
+    len = LivenessPayloads[reason].len,
+  )
 
 proc fillClosed[T](msg: ptr ptr PollResult, ctx: ptr FFIContext[T]) =
   let seqNum = ctx[].outbound.nextSeq()
@@ -89,10 +109,12 @@ proc checkLiveness[T](
   let drops = ctx[].eventQueue.dropCounts().total()
   case watch.overflow.step(drops, now.ticks div 1_000_000)
   of OverflowChange.Sustained:
-    fill(msg, ctx[].outbound, MsgNotRespondingQueueFull)
+    fillLiveness(
+      msg, ctx[].outbound, MsgNotRespondingQueueFull, NotRespondingReason.queueFull
+    )
     return true
   of OverflowChange.Cleared:
-    fill(msg, ctx[].outbound, MsgResponding)
+    fillLiveness(msg, ctx[].outbound, MsgResponding, NotRespondingReason.queueFull)
     return true
   of OverflowChange.NoChange:
     discard
@@ -111,11 +133,13 @@ proc checkLiveness[T](
   if not stale:
     if watch.notifiedStale:
       watch.notifiedStale = false
-      fill(msg, ctx[].outbound, MsgResponding)
+      fillLiveness(msg, ctx[].outbound, MsgResponding, NotRespondingReason.heartbeat)
       return true
   elif not watch.notifiedStale:
     watch.notifiedStale = true
-    fill(msg, ctx[].outbound, MsgNotRespondingHeartbeat)
+    fillLiveness(
+      msg, ctx[].outbound, MsgNotRespondingHeartbeat, NotRespondingReason.heartbeat
+    )
     return true
   return false
 
