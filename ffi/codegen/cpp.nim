@@ -46,6 +46,13 @@ const
   PollCreateTpl = staticRead("templates/cpp/poll_create.hpp.tpl")
   PollMethodTpl = staticRead("templates/cpp/poll_method.hpp.tpl")
   PollReverseNoteTpl = staticRead("templates/cpp/poll_reverse_note.hpp.tpl")
+  PollStaticTpl = staticRead("templates/cpp/poll_static.hpp.tpl")
+  PollStaticHostTpl = staticRead("templates/cpp/poll_static_host.hpp.tpl")
+  PollPumpRunLoopTpl = staticRead("templates/cpp/poll_pump_run_loop.hpp.tpl")
+  PollPumpPollTpl = staticRead("templates/cpp/poll_pump_poll.hpp.tpl")
+  PollPumpStopTpl = staticRead("templates/cpp/poll_pump_stop.hpp.tpl")
+  PollPumpHostTpl = staticRead("templates/cpp/poll_pump_host.hpp.tpl")
+  PollPumpFdTpl = staticRead("templates/cpp/poll_pump_fd.hpp.tpl")
   PollBuildCMakeTpl = staticRead("templates/cpp/poll_build.cmake.part")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
@@ -552,6 +559,12 @@ proc emitTypes(lines: var seq[string], types: seq[FFITypeMeta]) =
     emitStructCborCodec(lines, t.name, fields)
     lines.add("")
 
+func optionalBlock(tpl: string, present: bool): string =
+  ## What fills a `{{NAME}}` line with a fragment and a blank line, or with nothing.
+  if not present:
+    return ""
+  return tpl.strip(leading = false, chars = {'\r', '\n'}) & "\n\n"
+
 func lineBlock(fragment: seq[string]): string =
   ## What fills a `{{NAME}}` line of a template: whole lines, or nothing.
   if fragment.len == 0:
@@ -634,23 +647,52 @@ proc emitPollClient(
     createMethods.add("")
 
   var methods: seq[string] = @[]
-  for m in classified.methods:
+  var hasStatic = false
+  var methodNames: seq[string] = @[]
+  for m in classified.replyProcs():
+    let isStatic = m.isStatic()
+    hasStatic = hasStatic or isStatic
     let value =
       if m.returnRidesAsPtr():
         CppPtrType
       else:
         nimTypeToCpp(m.returnTypeName)
+    # A static has no ctx to inherit `timeout_` from, so it takes its own `timeout`.
+    let params =
+      if isStatic:
+        cppParams(m) & CppTimeoutParam
+      else:
+        cppParams(m)
+    let methodTpl = if isStatic: PollStaticTpl else: PollMethodTpl
+    methodNames.add(stripLibPrefix(m.procName, libName))
     methods.add(renderMemberDocComment(m.doc))
     methods.add(
-      PollMethodTpl.fillTpl(
+      methodTpl.fillTpl(
         ("{{VALUE}}", value),
         ("{{NAME}}", stripLibPrefix(m.procName, libName)),
-        ("{{PARAMS}}", cppParams(m).join(", ")),
+        ("{{PARAMS}}", params.join(", ")),
         ("{{REQ}}", cppBracedInit(reqStructName(m), paramNames(m))),
         ("{{PROC}}", m.procName),
       )
     )
     methods.add("")
+
+  # The library keeps its names: a forward that clashes would shadow its method.
+  # The accessor is the way to what was left out, so it is renamed instead.
+  var pumps: seq[string] = @[]
+  for (name, tpl) in [
+    ("runLoop", PollPumpRunLoopTpl),
+    ("poll", PollPumpPollTpl),
+    ("stop", PollPumpStopTpl),
+    ("host", PollPumpHostTpl),
+    ("fd", PollPumpFdTpl),
+  ]:
+    var member = name
+    if name in methodNames:
+      if name != "host":
+        continue
+      member = "ffiHost"
+    pumps.add(tpl.fillTpl(("{{NAME}}", member)))
 
   var reverseNote: seq[string] = @[]
   if reverse.len > 0:
@@ -665,7 +707,12 @@ proc emitPollClient(
     PollContextTpl
       .multiReplace(
         ("{{CREATE_METHODS}}\n", lineBlock(createMethods)),
+        ("{{PUMP_FORWARDS}}\n", lineBlock(pumps)),
         ("{{METHODS}}\n", lineBlock(methods)),
+        (
+          "{{STATIC_HOST}}\n",
+          optionalBlock(PollStaticHostTpl.fillTpl(("{{LIB}}", libName)), hasStatic),
+        ),
         ("{{REVERSE_NOTE}}\n", lineBlock(reverseNote)),
         ("{{CTX}}", ctxTypeName),
         ("{{LIB}}", libName),

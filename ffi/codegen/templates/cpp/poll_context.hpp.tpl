@@ -14,17 +14,14 @@ public:
     // Handlers must return quickly. host() is the underlying nim_ffi::Host, for
     // reverse-call handlers (onReverseCall / reverseReply) and the slow-handler hook.
     // For epoll, kqueue and Windows wiring see nim_ffi_host.hpp.
-#ifndef NIM_FFI_NO_RUNLOOP
-    void runLoop() { host_->runLoop(); }
-#endif
-    size_t poll() { return host_->poll(); }
-    void stop() { host_->stop(); }
-    nim_ffi::Host& host() { return *host_; }
-    int64_t fd() const { return host_->fd(); }
+    // One of these that shares its name with a method of the library is left out:
+    // reach it through host(), which is ffiHost() when the library has a `host` method.
+{{PUMP_FORWARDS}}
 
 {{METHODS}}
 {{REVERSE_NOTE}}
 private:
+{{STATIC_HOST}}
     {{CTX}}(std::unique_ptr<nim_ffi::Host> host, std::chrono::milliseconds timeout)
         : timeout_(timeout), host_(std::move(host)) {
     }
