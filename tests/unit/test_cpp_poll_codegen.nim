@@ -1,5 +1,5 @@
 ## The C++ client generated for a `-d:ffiPollMode` library compiles and works:
-## typed calls over nim_ffi::Host, against a scripted fake
+## typed calls and typed events over nim_ffi::Host, against a scripted fake
 ## library (tests/host/test_poll_cpp_client_main.cpp), with no Nim library built.
 
 import std/[os, osproc, strutils]
@@ -53,9 +53,32 @@ let
       returnTypeName: "",
     ),
   ]
-  types = @[FFITypeMeta(name: "TickPayload", fields: @[field("n", "int")])]
+  types = @[
+    FFITypeMeta(name: "TickPayload", fields: @[field("n", "int")]),
+    FFITypeMeta(name: "HostTickReq", fields: @[field("n", "int")]),
+  ]
+  reverseEvents = @[
+    FFIReverseEventMeta(
+      wireName: "host_tick",
+      nimProcName: "onHostTick",
+      libName: "pollfake",
+      reqTypeName: "HostTickReq",
+      params: @[param("n", "int")],
+    )
+  ]
+  events = @[
+    FFIEventMeta(
+      wireName: "on_tick",
+      nimProcName: "onTick",
+      libName: "pollfake",
+      payloadTypeName: "TickPayload",
+    )
+  ]
+
 suite "generateCppHeader: the poll mode":
-  let header = generateCppHeader(procs, types, "pollfake")
+  let header = generateCppHeader(
+    procs, types, "pollfake", declaredEvents = events, reverseEvents = reverseEvents
+  )
 
   test "the exports have the poll shape and no callback machinery":
     check "int pollfake_echo(void* ctx, const uint8_t* req_cbor, size_t req_cbor_len, uint64_t* req_id_out);" in
@@ -69,6 +92,11 @@ suite "generateCppHeader: the poll mode":
     let cmake = generateCppCMakeLists("pollfake", "pollfake.nim")
     check "set(NIM_FFI_MODE_ARGS -d:ffiPollMode)" in cmake
     check "CACHE" notin cmake.split("NIM_FFI_MODE_ARGS")[1].split("include(")[0]
+
+  test "a listener of an event without an `on` prefix keeps its whole name":
+    check "ListenerHandle addOnTickListener(" in header
+    check "ListenerHandle addOnNotRespondingListener(" in header
+    check "ListenerHandle addOnRespondingListener(" in header
 
   test "a library method takes the name from the pump forward":
     let stopProc = FFIProcMeta(
@@ -87,6 +115,12 @@ suite "generateCppHeader: the poll mode":
   test "the shared error helper is guarded for a second library header":
     check "#ifndef NIM_FFI_POLL_ERROR_HPP_INCLUDED" in header
 
+  test "a reverse event has a typed emit over the poll context":
+    check "int pollfake_emit_host_tick(void* ctx, const uint8_t* payload_cbor, size_t payload_len);" in
+      header
+    check "Result<void> emitOnHostTick(" in header
+    check "pollfake_emit_host_tick(host_->ctx(), " in header
+
   test "a library with a `host` method still reaches the Host":
     let hostProc = FFIProcMeta(
       procName: "pollfake_host",
@@ -104,6 +138,7 @@ suite "generateCppHeader: the poll mode":
     check "#include \"nim_ffi_host.hpp\"" in header
     check "nim_ffi::Host" in header
     check "Result<std::string> echo(" in header
+    check "addOnTickListener" in header
 
   test "a static proc is a static method on the host attached to the static ctx":
     check "static Result<std::string> ping(" in header

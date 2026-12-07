@@ -23,3 +23,14 @@ inline std::string ffiPollError_(const char* what, const nim_ffi::Reply& r) {
 }
 } // namespace
 #endif // NIM_FFI_POLL_ERROR_HPP_INCLUDED
+
+#ifndef NIM_FFI_RUNNING_HANDLERS_HPP_INCLUDED
+#define NIM_FFI_RUNNING_HANDLERS_HPP_INCLUDED
+namespace nim_ffi_detail {
+// Event handlers running on this thread, of any context of any library.
+inline int& runningHandlers() {
+    static thread_local int running = 0;
+    return running;
+}
+} // namespace nim_ffi_detail
+#endif // NIM_FFI_RUNNING_HANDLERS_HPP_INCLUDED
