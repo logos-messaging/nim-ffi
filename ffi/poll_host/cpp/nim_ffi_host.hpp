@@ -93,7 +93,8 @@ struct Reply {
 
 class Host {
  public:
-  // An event: its wire name id and its payload, borrowed for the call.
+  // An event: its wire name id and its payload, borrowed for the call. The liveness
+  // messages arrive here too, named "not_responding" and "responding".
   using EventHandler = std::function<void(uint64_t name_id, const uint8_t* payload, size_t len)>;
   // A question from the library: answer it, from any thread, with reverseReply.
   using ReverseHandler =
@@ -157,13 +158,24 @@ class Host {
 
   // Serves an existing context the library owns (`<lib>_static_ctx()`) instead of
   // creating one: destroy() and the destructor then leave it alone. False when
-  // this host already has a context or `token` is null.
-  bool attach(void* token) {
+  // this host already has a context or `ctx` is null.
+  bool attach(void* ctx) {
     std::lock_guard<std::recursive_mutex> lock(lock_);
-    if (ctx_ || !token) return false;
+    if (ctx_ || !ctx) return false;
     owned_ = false;
-    ctx_ = token;
+    ctx_ = ctx;
     return true;
+  }
+
+  // Moves an attach()ed host on to `ctx`, the context the library names now (null:
+  // none). One step under the lock, so threads that race here cannot drop each
+  // other's attach. A host that already serves `ctx`, or owns its context, stays.
+  void reattach(void* ctx) {
+    if (ctx_.load() == ctx) return;  // the usual case: do not wait for a call in flight
+    std::lock_guard<std::recursive_mutex> lock(lock_);
+    if (ctx_ == ctx || (ctx_ && owned_)) return;
+    if (ctx_.exchange(nullptr)) failPending(NIMFFI_RET_CLOSED, "context replaced");
+    attach(ctx);
   }
 
   void destroy() {
@@ -418,6 +430,12 @@ class Host {
     }
   }
 
+  void event(uint64_t name_id, const PollResult* m) {
+    if (on_event_) {
+      timed("an event handler", [&] { on_event_(name_id, m->payload, m->len); });
+    }
+  }
+
   void dispatch(const PollResult* m) {
     switch (m->kind) {
       case NIMFFI_MSG_REPLY:
@@ -430,9 +448,14 @@ class Host {
         }
         break;
       case NIMFFI_MSG_EVENT:
-        if (on_event_) {
-          timed("an event handler", [&] { on_event_(m->name_id, m->payload, m->len); });
-        }
+        event(m->name_id, m);
+        break;
+      case NIMFFI_MSG_NOT_RESPONDING_HEARTBEAT:
+      case NIMFFI_MSG_NOT_RESPONDING_QUEUE_FULL:
+        event(nimffi_name_id("not_responding"), m);
+        break;
+      case NIMFFI_MSG_RESPONDING:
+        event(nimffi_name_id("responding"), m);
         break;
       case NIMFFI_MSG_REVERSE_CALL:
         if (on_reverse_) {
@@ -446,7 +469,7 @@ class Host {
         markClosed();  // waiters see NIMFFI_RET_CLOSED
         break;
       default:
-        break;  // STALE and the liveness ticks: the deadline decides
+        break;  // STALE: the deadline decides
     }
   }
 

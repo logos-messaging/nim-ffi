@@ -57,17 +57,19 @@ const MsgKinds* = [
   MsgKind(
     name: "NOT_RESPONDING_HEARTBEAT",
     value: MsgNotRespondingHeartbeat,
-    doc: "the FFI thread's heartbeat stalled",
+    doc: "the FFI thread's heartbeat stalled; payload is the CBOR of {reason}",
   ),
   MsgKind(
     name: "NOT_RESPONDING_QUEUE_FULL",
     value: MsgNotRespondingQueueFull,
-    doc: "events kept being dropped for ffiEventOverflowSustainMs; requests still run",
+    doc:
+      "events kept being dropped for ffiEventOverflowSustainMs; requests still run; payload is the CBOR of {reason}",
   ),
   MsgKind(
     name: "RESPONDING",
     value: MsgResponding,
-    doc: "the heartbeat resumed, or the event drops stopped",
+    doc:
+      "the heartbeat resumed, or the event drops stopped; payload is the CBOR of {reason}",
   ),
   MsgKind(
     name: "CLOSED", value: MsgClosed, doc: "the context is gone; every later poll fails"

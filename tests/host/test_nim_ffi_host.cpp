@@ -337,6 +337,20 @@ int main() {
     h.stop();
     t.join();  // a stale flag would have ended the loop early; a lost stop would hang here
   }
+  {  // reattach() moves an attached host on, and leaves an owned context alone
+    Host h(lib());
+    int first = 0, second = 0;
+    h.reattach(&first);
+    CHECK(h.ctx() == &first);
+    h.reattach(&second);
+    CHECK(h.ctx() == &second);
+    h.reattach(nullptr);
+    CHECK(!h.alive());
+    Host owner(lib());
+    up(owner);
+    owner.reattach(&first);
+    CHECK(owner.ctx() == &fakeCtx);
+  }
   std::puts("ok");
   return 0;
 }
