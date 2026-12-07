@@ -1,6 +1,6 @@
 // nim_ffi::Host against a scripted fake library: no Nim involved, so the pump's own
 // behaviour (ordering, deadlines, late replies, reverse calls, closing) is pinned.
-#include "../../host/nim_ffi_host.hpp"
+#include "../../ffi/poll_host/cpp/nim_ffi_host.hpp"
 
 #include <cstdio>
 #include <cstdlib>

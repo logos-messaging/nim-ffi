@@ -5,7 +5,7 @@
 // fd() is readable while that queue is not empty. nim_ffi::Host owns the queue for
 // one context and starts no thread.
 //
-// Header-only; requires nim_ffi.h beside it. This is the low-level API: payloads are
+// Header-only; requires nim_ffi.h (../c in this repository) on the include path. This is the low-level API: payloads are
 // bytes (the CBOR, or the UTF-8 of a text reply, is yours to decode), and a generated
 // typed client is meant to wrap it.
 //
