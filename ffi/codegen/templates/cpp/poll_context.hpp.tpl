@@ -23,11 +23,7 @@ public:
     int64_t fd() const { return host_->fd(); }
 
 {{METHODS}}
-//@reverse
-    // The library asks the host questions: answer them with host().onReverseCall(...)
-    // and host().reverseReply(...); a call with no handler is refused.
-
-//@end
+{{REVERSE_NOTE}}
 private:
     {{CTX}}(std::unique_ptr<nim_ffi::Host> host, std::chrono::milliseconds timeout)
         : timeout_(timeout), host_(std::move(host)) {

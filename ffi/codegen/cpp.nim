@@ -42,8 +42,10 @@ const
     staticRead("templates/cpp/poll_exports.hpp.tpl").replace("\r\n", "\n")
   PollContextTpl =
     staticRead("templates/cpp/poll_context.hpp.tpl").replace("\r\n", "\n")
-  PollItemsTpl = staticRead("templates/cpp/poll_items.hpp.tpl")
   PollExportTpl = staticRead("templates/cpp/poll_export.hpp.tpl")
+  PollCreateTpl = staticRead("templates/cpp/poll_create.hpp.tpl")
+  PollMethodTpl = staticRead("templates/cpp/poll_method.hpp.tpl")
+  PollReverseNoteTpl = staticRead("templates/cpp/poll_reverse_note.hpp.tpl")
   PollBuildCMakeTpl = staticRead("templates/cpp/poll_build.cmake.part")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
@@ -550,32 +552,6 @@ proc emitTypes(lines: var seq[string], types: seq[FFITypeMeta]) =
     emitStructCborCodec(lines, t.name, fields)
     lines.add("")
 
-func pickSections(tpl: string, keep: openArray[string]): string =
-  ## A `//@name` line opens a section kept only when `name` is in `keep`; `//@end`
-  ## closes it. The marker lines themselves never reach the output.
-  var kept: seq[string] = @[]
-  var skipping = false
-  for line in tpl.strip(leading = false).splitLines():
-    let marker = line.strip()
-    if marker == "//@end":
-      skipping = false
-    elif marker.startsWith("//@"):
-      skipping = marker[3 ..^ 1] notin keep
-    elif not skipping:
-      kept.add(line)
-  return kept.join("\n")
-
-func templateItem(tpl, name: string): string =
-  ## The text under `//@@name` up to the next `//@@` line, in a template of several items.
-  var item: seq[string] = @[]
-  var inside = false
-  for line in tpl.strip(leading = false).splitLines():
-    if line.startsWith("//@@"):
-      inside = line[4 ..^ 1] == name
-    elif inside:
-      item.add(line)
-  return item.join("\n")
-
 func lineBlock(fragment: seq[string]): string =
   ## What fills a `{{NAME}}` line of a template: whole lines, or nothing.
   if fragment.len == 0:
@@ -648,7 +624,7 @@ proc emitPollClient(
     let ret = "Result<std::unique_ptr<$1>>" % [ctxTypeName]
     createMethods.add(renderMemberDocComment(ctor.doc))
     createMethods.add(
-      templateItem(PollItemsTpl, "create").multiReplace(
+      PollCreateTpl.fillTpl(
         ("{{RET}}", ret),
         ("{{NAME}}", "create"),
         ("{{PARAMS}}", (cppParams(ctor) & CppTimeoutParam).join(", ")),
@@ -669,7 +645,7 @@ proc emitPollClient(
         nimTypeToCpp(m.returnTypeName)
     methods.add(renderMemberDocComment(m.doc))
     methods.add(
-      templateItem(PollItemsTpl, "method").multiReplace(
+      PollMethodTpl.fillTpl(
         ("{{STATIC}}", ""),
         ("{{CONST}}", " const"),
         ("{{RET}}", "Result<" & value & ">"),
@@ -684,19 +660,21 @@ proc emitPollClient(
     )
     methods.add("")
 
-  var keep: seq[string] = @[]
+  var reverseNote: seq[string] = @[]
   if reverse.len > 0:
-    keep.add("reverse")
+    reverseNote.add(PollReverseNoteTpl.strip(leading = false, chars = {'\r', '\n'}))
+    reverseNote.add("")
 
   lines.add("// ============================================================")
   lines.add("// High-level C++ context class (poll mode)")
   lines.add("// ============================================================")
   lines.add("")
   lines.add(
-    pickSections(PollContextTpl, keep)
+    PollContextTpl
       .multiReplace(
         ("{{CREATE_METHODS}}\n", lineBlock(createMethods)),
         ("{{METHODS}}\n", lineBlock(methods)),
+        ("{{REVERSE_NOTE}}\n", lineBlock(reverseNote)),
         ("{{CTX}}", ctxTypeName),
         ("{{LIB}}", libName),
       )
