@@ -2,6 +2,8 @@
 // C FFI declarations (poll mode)
 // ============================================================
 
+#include "nim_ffi_host.hpp"
+
 extern "C" {
 {{PROC_DECLS}}
 int {{LIB}}_poll(void* ctx, int32_t timeout_ms, const PollResult** msg);

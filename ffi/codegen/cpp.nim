@@ -717,8 +717,6 @@ proc generateCppHeader*(
   var lines: seq[string] = @[]
 
   lines.add(HeaderPreludeTpl.replace("{{RET_CODES}}", cRetCodeDefines()))
-  when defined(ffiPollMode):
-    lines.add("#include \"nim_ffi_host.hpp\"")
   if reverse.len > 0 or reverseEvents.len > 0:
     lines.add(cppRetNameFn())
   if events.len > 0:
