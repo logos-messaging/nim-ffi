@@ -43,6 +43,7 @@ const
   PollContextTpl =
     staticRead("templates/cpp/poll_context.hpp.tpl").replace("\r\n", "\n")
   PollItemsTpl = staticRead("templates/cpp/poll_items.hpp.tpl")
+  PollBuildCMakeTpl = staticRead("templates/cpp/poll_build.cmake.part")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
   if not hasListeners:
@@ -1006,17 +1007,9 @@ proc generateCppHeader*(
 
   return lines.join("\n")
 
-const PollBuildCMake =
-  """# These bindings expect the library built for the poll model, and in this build
-# tree: the callback model's build of the same library has the same file name.
-# Plain variables, not cache ones: other bindings in the project keep their model.
-set(NIM_FFI_MODE_ARGS -d:ffiPollMode)
-set(NIM_FFI_LIB_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
-"""
-
 proc generateCppCMakeLists*(libName: string, nimSrcRelPath: string): string =
   let src = nimSrcRelPath.replace("\\", "/")
-  let pollBuild = when defined(ffiPollMode): PollBuildCMake else: ""
+  let pollBuild = when defined(ffiPollMode): PollBuildCMakeTpl else: ""
   return CMakeListsTpl.multiReplace(
     ("{{LIB}}", libName),
     ("{{SRC}}", src),
