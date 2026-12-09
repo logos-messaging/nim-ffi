@@ -43,6 +43,7 @@ const
   PollContextTpl =
     staticRead("templates/cpp/poll_context.hpp.tpl").replace("\r\n", "\n")
   PollItemsTpl = staticRead("templates/cpp/poll_items.hpp.tpl")
+  PollExportTpl = staticRead("templates/cpp/poll_export.hpp.tpl")
   PollBuildCMakeTpl = staticRead("templates/cpp/poll_build.cmake.part")
 
 func destroyStmt(libName: string, hasListeners: bool): string =
@@ -581,19 +582,18 @@ func lineBlock(fragment: seq[string]): string =
     return ""
   return fragment.join("\n") & "\n"
 
-func pollProcDecl(p: FFIProcMeta): string =
-  case p.kind
-  of FFIKind.FFI:
-    "int $1(void* ctx, const uint8_t* req_cbor, size_t req_cbor_len, uint64_t* req_id_out);" %
-      [p.procName]
-  of FFIKind.STATIC:
-    "int $1(const uint8_t* req_cbor, size_t req_cbor_len, uint64_t* req_id_out);" %
-      [p.procName]
-  of FFIKind.CTOR:
-    "int $1(const uint8_t* req_cbor, size_t req_cbor_len, void** ctx_out, uint64_t* req_id_out);" %
-      [p.procName]
-  of FFIKind.DTOR:
-    "int $1(void* ctx);" % [p.procName]
+func pollExportDecl(p: FFIProcMeta): string =
+  ## poll_export.hpp.tpl holds one declaration per kind, picked by its placeholder.
+  let slot =
+    case p.kind
+    of FFIKind.FFI: "{{METHOD}}"
+    of FFIKind.STATIC: "{{STATIC}}"
+    of FFIKind.CTOR: "{{CTOR}}"
+    of FFIKind.DTOR: "{{DTOR}}"
+  for line in PollExportTpl.splitLines():
+    if slot in line:
+      return line.replace(slot, p.procName)
+  raiseAssert "no declaration in poll_export.hpp.tpl for: " & slot
 
 func cppParams(p: FFIProcMeta): seq[string] =
   ## `const T& name` for each parameter of a proc.
@@ -631,7 +631,7 @@ proc emitPollClient(
   var procDecls: seq[string] = @[]
   for p in procs:
     procDecls.add(renderBlockDocComment(p.doc))
-    procDecls.add(pollProcDecl(p))
+    procDecls.add(pollExportDecl(p))
   lines.add(
     PollExportsTpl
       .multiReplace(
