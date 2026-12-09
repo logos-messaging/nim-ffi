@@ -621,12 +621,9 @@ proc emitPollClient(
 
   var createMethods: seq[string] = @[]
   for ctor in ctors:
-    let ret = "Result<std::unique_ptr<$1>>" % [ctxTypeName]
     createMethods.add(renderMemberDocComment(ctor.doc))
     createMethods.add(
       PollCreateTpl.fillTpl(
-        ("{{RET}}", ret),
-        ("{{NAME}}", "create"),
         ("{{PARAMS}}", (cppParams(ctor) & CppTimeoutParam).join(", ")),
         ("{{REQ}}", cppBracedInit(reqStructName(ctor), paramNames(ctor))),
         ("{{PROC}}", ctor.procName),
@@ -646,16 +643,11 @@ proc emitPollClient(
     methods.add(renderMemberDocComment(m.doc))
     methods.add(
       PollMethodTpl.fillTpl(
-        ("{{STATIC}}", ""),
-        ("{{CONST}}", " const"),
-        ("{{RET}}", "Result<" & value & ">"),
         ("{{VALUE}}", value),
         ("{{NAME}}", stripLibPrefix(m.procName, libName)),
         ("{{PARAMS}}", cppParams(m).join(", ")),
         ("{{REQ}}", cppBracedInit(reqStructName(m), paramNames(m))),
-        ("{{HOST}}", "(*host_)"),
         ("{{PROC}}", m.procName),
-        ("{{TIMEOUT}}", "timeout_"),
       )
     )
     methods.add("")
