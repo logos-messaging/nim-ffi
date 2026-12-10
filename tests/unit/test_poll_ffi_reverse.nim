@@ -6,6 +6,7 @@ import std/[os, strutils]
 import unittest2
 import results
 import ffi
+import ffi/codegen/meta
 import ./helpers
 
 type ReverseLib = ref object
@@ -50,6 +51,9 @@ proc hostTick*(): Future[Result[string, string]] {.ffiReverse, gcsafe.}
 proc rev_tick*(lib: ReverseLib): Future[Result[string, string]] {.ffi.} =
   return await hostTick()
 
+proc hostDocumented*(): Future[Result[string, string]] {.ffiReverse.} =
+  ## A doc comment is how a bodyless proc keeps its doc, so it is not a body.
+
 proc hostRenamed*(
   url: string
 ): Future[Result[string, string]] {.ffiReverse("asked_by_name", timeout = 300).}
@@ -58,6 +62,13 @@ proc rev_renamed*(
     lib: ReverseLib, url: string
 ): Future[Result[string, string]] {.ffi.} =
   return await hostRenamed(url)
+
+static:
+  # What the generators read: each reverse call, and the type its arguments ride in.
+  var seen: seq[string] = @[]
+  for r in ffiReverseRegistry():
+    seen.add(r.wireName & ":" & r.argsTypeName)
+  doAssert "host_sum:HostSumHostCall" in seen and "host_tick:" in seen
 
 proc rev_destroy*(lib: ReverseLib) {.ffiDtor.} =
   discard
