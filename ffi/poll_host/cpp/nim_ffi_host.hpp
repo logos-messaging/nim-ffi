@@ -140,25 +140,24 @@ class Host {
   Reply create(const Bytes& req, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     InFlight in_flight(*this);
+    std::unique_lock<std::recursive_timed_mutex> creating(create_mu_);
     auto waiter = std::make_shared<Waiter>();
     void* ctx = nullptr;
     uint64_t id = 0;
     {
       std::lock_guard<std::mutex> state(state_mu_);
-      if (ctx_ || creating_) return failure(NIMFFI_RET_ERR, "context already created");
+      if (ctx_) return failure(NIMFFI_RET_ERR, "context already created");
       const int rc = lib_.create(req.data(), req.size(), &ctx, &id);
       if (rc != NIMFFI_RET_OK || !ctx) {
         return failure(rc, "create: not accepted, rc=" + std::to_string(rc));
       }
-      waiting_[id] = waiter;
+      done_[id] = answer(waiter);
       owned_ = true;
       ++epoch_;
       ctx_ = ctx;
-      creating_ = true;
-      creator_ = std::this_thread::get_id();
     }
-    Creating creating(*this);
-    Reply r = waitFor(id, waiter, deadline, timeout);
+    Reply r = waitFor(waiter, deadline, timeout);
+    creating.unlock();  // destroy() waits for a handler, which may be waiting on this
     if (r.ret != NIMFFI_RET_OK && ctx_.load() == ctx) destroy();
     return r;
   }
@@ -184,7 +183,7 @@ class Host {
     {
       std::lock_guard<std::mutex> state(state_mu_);
       if (ctx_ == ctx || (ctx_ && owned_)) return;
-      if (ctx_) pending = closeLocked("context replaced");
+      if (ctx_) pending = closeLocked();
       if (ctx) {
         owned_ = false;
         ++epoch_;
@@ -202,7 +201,7 @@ class Host {
       std::lock_guard<std::mutex> state(state_mu_);
       ctx = ctx_.load();
       owned = owned_;
-      pending = closeLocked("context destroyed");
+      pending = closeLocked();
     }
     if (ctx && owned) {
       std::lock_guard<std::recursive_mutex> pump(lock_);  // no thread is inside poll
@@ -238,8 +237,8 @@ class Host {
     InFlight in_flight(*this);
     int rc = NIMFFI_RET_INVALID_CTX;
     {
-      std::unique_lock<std::mutex> state(state_mu_);
-      awaitCreate(state, std::chrono::steady_clock::time_point::max());
+      std::lock_guard<std::recursive_timed_mutex> created(create_mu_);
+      std::lock_guard<std::mutex> state(state_mu_);
       if (!ctx_) return rc;
       uint64_t id = 0;
       rc = method(ctx_, req.data(), req.size(), &id);
@@ -310,12 +309,12 @@ class Host {
   void stop() { stop_ = true; }
 
  private:
-  // A call() or create() waiting for its reply. Guarded by state_mu_.
+  // What a call() or create() waits on. Guarded by state_mu_.
   struct Waiter {
     Reply reply;
     bool ready = false;
   };
-  // The `submit` callbacks left to tell that their context is gone.
+  // The callbacks left to tell that their context is gone.
   using Pending = std::map<uint64_t, Done>;
 
   // Counts a thread that is inside the Host, for the destructor to wait on.
@@ -341,27 +340,6 @@ class Host {
       host.changed_.notify_all();
     }
   };
-  struct Creating {
-    Host& host;
-    explicit Creating(Host& h) : host(h) {}
-    ~Creating() {
-      std::lock_guard<std::mutex> state(host.state_mu_);
-      host.creating_ = false;
-      host.changed_.notify_all();
-    }
-  };
-  // Forgets a waiter that gives up, so that its late reply is dropped on arrival.
-  struct Waiting {
-    Host& host;
-    uint64_t id;
-    const std::shared_ptr<Waiter>& waiter;
-    ~Waiting() {
-      std::lock_guard<std::mutex> state(host.state_mu_);
-      const auto it = host.waiting_.find(id);
-      if (it != host.waiting_.end() && it->second == waiter) host.waiting_.erase(it);
-    }
-  };
-
   // Time slice of one blocking poll while waiting: long enough to stay idle
   // cheaply, short enough that the deadline is honoured.
   static constexpr int32_t kSliceMs = 50;
@@ -459,43 +437,37 @@ class Host {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     InFlight in_flight(*this);
     auto waiter = std::make_shared<Waiter>();
-    uint64_t id = 0;
     {
-      // Held over the submit, so the reply cannot be dispatched before it has a waiter.
-      std::unique_lock<std::mutex> state(state_mu_);
-      awaitCreate(state, deadline);
+      std::unique_lock<std::recursive_timed_mutex> created(create_mu_, deadline);
+      // Held over the submit, so the reply cannot be dispatched before it has a callback.
+      std::lock_guard<std::mutex> state(state_mu_);
       if (!ctx_) return failure(NIMFFI_RET_INVALID_CTX, "no context");
+      uint64_t id = 0;
       const int rc = submit(ctx_.load(), &id);
       // no reply will come for this call; the code says why
       if (rc != NIMFFI_RET_OK) return failure(rc, "not accepted, rc=" + std::to_string(rc));
-      waiting_[id] = waiter;
+      done_[id] = answer(waiter);
     }
-    return waitFor(id, waiter, deadline, timeout);
+    return waitFor(waiter, deadline, timeout);
   }
 
-  // Lets the thread that is creating, and so its handlers, through at once.
-  void awaitCreate(std::unique_lock<std::mutex>& state,
-                   std::chrono::steady_clock::time_point deadline) {
-    while (creating_ && creator_ != std::this_thread::get_id() &&
-           std::chrono::steady_clock::now() < deadline) {
-      changed_.wait_for(state, std::chrono::milliseconds(kSliceMs));
-    }
+  Done answer(std::shared_ptr<Waiter> waiter) {
+    return [this, waiter](const Reply& r) {
+      std::lock_guard<std::mutex> state(state_mu_);
+      waiter->reply = r;
+      waiter->ready = true;
+      changed_.notify_all();
+    };
   }
 
-  // The context is gone: nothing more will come, and every waiter is told so
+  // The context is gone: nothing more will come, and every caller is told so
   // instead of waiting for a reply that cannot arrive. The caller holds state_mu_,
   // and hands the result to tellClosed() once it has let go of it.
-  Pending closeLocked(const char* text) {
+  Pending closeLocked() {
     ctx_ = nullptr;
     ++epoch_;
-    for (auto& entry : waiting_) {
-      entry.second->reply = failure(NIMFFI_RET_CLOSED, text);
-      entry.second->ready = true;
-    }
-    waiting_.clear();
     Pending pending = std::move(done_);
     done_.clear();
-    changed_.notify_all();
     return pending;
   }
 
@@ -510,7 +482,7 @@ class Host {
     {
       std::lock_guard<std::mutex> state(state_mu_);
       if (epoch != epoch_) return;
-      pending = closeLocked("context closed");
+      pending = closeLocked();
     }
     tellClosed(pending, "context closed");
   }
@@ -518,9 +490,8 @@ class Host {
   // Waits for `waiter` to be answered, serving the queue whenever no other thread
   // does. A timeout is the host's own deadline running out, so a library reply
   // that itself carries NIMFFI_RET_TIMEOUT is not mistaken for it.
-  Reply waitFor(uint64_t id, const std::shared_ptr<Waiter>& waiter,
+  Reply waitFor(const std::shared_ptr<Waiter>& waiter,
                 std::chrono::steady_clock::time_point deadline, std::chrono::milliseconds timeout) {
-    Waiting waiting{*this, id, waiter};
     for (;;) {
       int32_t slice = 0;
       {
@@ -530,8 +501,9 @@ class Host {
             deadline - std::chrono::steady_clock::now());
         if (left.count() <= 0) return failure(NIMFFI_RET_TIMEOUT, timeoutText(timeout));
         slice = static_cast<int32_t>(std::min<int64_t>(left.count(), kSliceMs));
-        // try_lock only, so taking it with state_mu_ held cannot deadlock.
-        if (!lock_.try_lock()) {
+        // try_lock only, so taking it with state_mu_ held cannot deadlock. Without
+        // a context there is nothing to serve: the close is on its way here.
+        if (!ctx_ || !lock_.try_lock()) {
           changed_.wait_for(state, std::chrono::milliseconds(slice));
           continue;
         }
@@ -562,14 +534,9 @@ class Host {
         {
           std::lock_guard<std::mutex> state(state_mu_);
           if (epoch != epoch_) break;  // ids start over in another context
-          if (auto it = waiting_.find(m->id); it != waiting_.end()) {
-            it->second->reply = decodeReply(m);
-            it->second->ready = true;
-            waiting_.erase(it);
-            changed_.notify_all();
-          } else if (auto cb = done_.find(m->id); cb != done_.end()) {
-            done = std::move(cb->second);
-            done_.erase(cb);
+          if (auto it = done_.find(m->id); it != done_.end()) {
+            done = std::move(it->second);
+            done_.erase(it);
           }
         }
         if (done) timed("a submit callback", [&] { done(decodeReply(m)); });
@@ -611,16 +578,15 @@ class Host {
   bool looping_ = false;
   std::thread::id loop_thread_;
   std::recursive_mutex lock_;  // the queue is served from one thread at a time
+  // Held by create() until its reply, so that others' requests wait for the context.
+  std::recursive_timed_mutex create_mu_;
   // state_mu_ guards everything below it. It is never held while a handler or a
   // `submit` callback runs, nor while waiting inside the library's poll.
   std::mutex state_mu_;
-  std::condition_variable changed_;  // a reply, a close, or the serving lock let go
-  std::map<uint64_t, std::shared_ptr<Waiter>> waiting_;
-  std::map<uint64_t, Done> done_;  // replies handed to a callback
-  uint64_t epoch_ = 0;             // moves on with every change of context
-  bool owned_ = true;              // false for an attach()ed context: the library owns it
-  bool creating_ = false;
-  std::thread::id creator_;
+  std::condition_variable changed_;  // a reply, or the serving lock let go
+  std::map<uint64_t, Done> done_;    // who each reply goes to
+  uint64_t epoch_ = 0;               // moves on with every change of context
+  bool owned_ = true;                // false for an attach()ed context: the library owns it
   int in_flight_ = 0;
   EventHandler on_event_;
   ReverseHandler on_reverse_;
