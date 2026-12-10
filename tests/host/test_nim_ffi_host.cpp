@@ -8,6 +8,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <vector>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -77,6 +78,31 @@ static int fakeMethod(void*, const uint8_t*, size_t, uint64_t* id) {
   if (script) script(*id);
   return NIMFFI_RET_OK;
 }
+
+static void push(Msg m) {
+  std::lock_guard<std::mutex> guard(qmu);
+  queue.push_back(std::move(m));
+}
+// A request answered with its own bytes, and one that nothing answers until told to.
+static int echoMethod(void*, const uint8_t* req, size_t len, uint64_t* id) {
+  *id = ++nextId;
+  push({NIMFFI_MSG_REPLY, *id, 0, NIMFFI_RET_OK, Bytes(req, req + len)});
+  return NIMFFI_RET_OK;
+}
+static std::atomic<uint64_t> heldId{0};
+static int heldMethod(void*, const uint8_t*, size_t, uint64_t* id) {
+  *id = ++nextId;
+  heldId = *id;
+  return NIMFFI_RET_OK;
+}
+static uint64_t waitHeld() {
+  while (heldId.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return heldId.exchange(0);
+}
+static auto since(std::chrono::steady_clock::time_point start) {
+  return std::chrono::steady_clock::now() - start;
+}
+static const auto kLong = std::chrono::seconds(10);
 
 static Library lib() { return {fakeCreate, fakeDestroy, fakePoll, fakePollFd, fakeReverseReply}; }
 static const auto kShort = std::chrono::milliseconds(200);
@@ -350,6 +376,117 @@ int main() {
     up(owner);
     owner.reattach(&first);
     CHECK(owner.ctx() == &fakeCtx);
+  }
+  {  // calls from many threads run side by side, each getting its own reply
+    Host h(lib());
+    up(h);
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> callers;
+    for (int t = 0; t < 8; ++t)
+      callers.emplace_back([&, t] {
+        for (int i = 0; i < 50; ++i) {
+          const Bytes req{static_cast<uint8_t>(t), static_cast<uint8_t>(i)};
+          const Reply r = h.call(echoMethod, req, kLong);
+          if (r.ret != NIMFFI_RET_OK || r.payload != req) ++wrong;
+        }
+      });
+    for (auto& c : callers) c.join();
+    CHECK(wrong == 0);
+  }
+  {  // a slow request holds up neither another call, a submit, nor runLoop()
+    Host h(lib());
+    up(h);
+    std::atomic<int> events{0};
+    h.onEvent([&](uint64_t, const uint8_t*, size_t) { ++events; });
+    Reply slowReply;
+    std::thread slow([&] { slowReply = h.call(heldMethod, {}, kLong); });
+    const uint64_t slowId = waitHeld();
+
+    auto start = std::chrono::steady_clock::now();
+    CHECK(h.call(echoMethod, {1}, kLong).payload == Bytes({1}));
+    CHECK(since(start) < std::chrono::milliseconds(500));
+
+    // the timeout counts from the call's own start, not from when it could serve
+    start = std::chrono::steady_clock::now();
+    CHECK(h.call(heldMethod, {}, std::chrono::milliseconds(100)).ret == NIMFFI_RET_TIMEOUT);
+    CHECK(since(start) < std::chrono::milliseconds(500));
+    waitHeld();
+
+    std::atomic<int> done{0};
+    start = std::chrono::steady_clock::now();
+    CHECK(h.submit(echoMethod, {2}, [&](const Reply&) { ++done; }) == NIMFFI_RET_OK);
+    CHECK(since(start) < std::chrono::milliseconds(100));
+
+    std::thread loop([&] { h.runLoop(); });
+    push({NIMFFI_MSG_EVENT, 0, 1, NIMFFI_RET_OK, {}});
+    for (int i = 0; i < 100 && (events.load() == 0 || done.load() == 0); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(events.load() == 1 && done.load() == 1);
+
+    push({NIMFFI_MSG_REPLY, slowId, 0, NIMFFI_RET_OK, {3}});
+    slow.join();
+    CHECK(slowReply.ret == NIMFFI_RET_OK && slowReply.payload == Bytes({3}));
+    h.stop();
+    loop.join();
+  }
+  {  // a handler may call, whichever thread is serving it
+    Host h(lib());
+    up(h);
+    int nested = 0;
+    h.setSlowHandlerLimit(std::chrono::milliseconds(0));
+    h.onEvent([&](uint64_t, const uint8_t*, size_t) {
+      nested += h.call(echoMethod, {4}, kShort).payload == Bytes({4});
+    });
+    push({NIMFFI_MSG_EVENT, 0, 1, NIMFFI_RET_OK, {}});
+    CHECK(h.call(echoMethod, {5}, kShort).payload == Bytes({5}));
+    CHECK(nested == 1);
+  }
+  {  // destroy() ends the calls still waiting
+    Host h(lib());
+    up(h);
+    Reply r1, r2;
+    std::thread a([&] { r1 = h.call(heldMethod, {}, kLong); });
+    waitHeld();
+    std::thread b([&] { r2 = h.call(heldMethod, {}, kLong); });
+    waitHeld();
+    const auto start = std::chrono::steady_clock::now();
+    h.destroy();
+    a.join();
+    b.join();
+    CHECK(r1.ret == NIMFFI_RET_CLOSED && r2.ret == NIMFFI_RET_CLOSED);
+    CHECK(since(start) < std::chrono::milliseconds(500));
+  }
+  {  // and a Host destroyed with a call in flight waits for that thread to leave
+    auto* h = new Host(lib());
+    up(*h);
+    Reply r;
+    std::thread a([&] { r = h->call(heldMethod, {}, kLong); });
+    waitHeld();
+    delete h;
+    a.join();
+    CHECK(r.ret == NIMFFI_RET_CLOSED);
+  }
+  {  // a call made while create() is still waiting goes in once the context is up
+    Library l = lib();
+    static std::atomic<uint64_t> createId{0};
+    l.create = [](const uint8_t*, size_t, void** ctx, uint64_t* id) {
+      *ctx = &fakeCtx;
+      *id = ++nextId;
+      createId = *id;
+      return NIMFFI_RET_OK;
+    };
+    Host h(l);
+    std::atomic<bool> created{false};
+    std::thread creator([&] { created = h.create({}, kLong).ret == NIMFFI_RET_OK; });
+    while (createId.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::atomic<bool> answered{false};
+    std::thread caller([&] { answered = h.call(echoMethod, {6}, kLong).ret == NIMFFI_RET_OK; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!answered);
+    push({NIMFFI_MSG_REPLY, createId.load(), 0, NIMFFI_RET_OK, {}});
+    creator.join();
+    caller.join();
+    CHECK(created && answered);
   }
   std::puts("ok");
   return 0;
