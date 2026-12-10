@@ -68,6 +68,12 @@ All notable changes to this project are documented in this file.
   library thread and may still fire after a timeout, until the handler ends.
 
 ### Changed
+- **`nim_ffi::Host` runs calls from several threads side by side.** `call()`
+  held the host for its whole wait, so one request per context was in flight,
+  and `runLoop()` could not serve meanwhile. Each call now waits only for its
+  own reply, and its timeout counts from its own start. `destroy()` and
+  `reattach()` no longer wait for the calls in flight: they end them with
+  `NIMFFI_RET_CLOSED`.
 - **`not_responding` and `responding` carry a `reason`.** `heartbeat` means the
   FFI thread stalled and the context needs a recreate. `queueFull` means
   sustained event-queue overflow, which recovers on its own. Each reason latches
