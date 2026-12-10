@@ -1,0 +1,5 @@
+# These bindings expect the library built for the poll model, and in this build
+# tree: the callback model's build of the same library has the same file name.
+# Plain variables, not cache ones: other bindings in the project keep their model.
+set(NIM_FFI_MODE_ARGS -d:ffiPollMode)
+set(NIM_FFI_LIB_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
