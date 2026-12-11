@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <optional>
@@ -13,16 +14,15 @@
 
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
-struct Msg { uint32_t kind; uint64_t id; uint64_t name_id; int ret; std::vector<uint8_t> payload; };
+static int fakeCtx = 1;
+// `ctx` is whose queue the message is in.
+struct Msg { uint32_t kind; uint64_t id; uint64_t name_id; int ret; std::vector<uint8_t> payload; void* ctx = &fakeCtx; };
 
 static std::deque<Msg> queue;
 static std::mutex qmu;
-static PollResult cur;
-static std::vector<uint8_t> curPayload;
-static uint64_t nextId = 0;
+static std::atomic<uint64_t> nextId{0};
 static std::atomic<int> destroyed{0};
 static std::atomic<bool> holdReply{false}, replyHeld{false};
-static int fakeCtx = 1;
 
 extern "C" {
 int pollfake_create(const uint8_t*, size_t, void** ctx, uint64_t* id) {
@@ -35,6 +35,7 @@ int pollfake_destroy(void*) { ++destroyed; return NIMFFI_RET_OK; }
 int pollfake_echo(void*, const uint8_t*, size_t, uint64_t* id) {
   *id = ++nextId;
   auto tick = encodeCborFFI(TickPayload{7});
+  std::lock_guard<std::mutex> guard(qmu);
   queue.push_back({NIMFFI_MSG_EVENT, 0, nimffi_name_id("on_tick"), NIMFFI_RET_OK, tick.value()});
   auto reply = encodeCborFFI(std::string("echoed"));
   queue.push_back({NIMFFI_MSG_REPLY, *id, 0, NIMFFI_RET_OK, reply.value()});
@@ -56,18 +57,23 @@ int pollfake_emit_host_tick(void*, const uint8_t* p, size_t n) {
 int pollfake_ping(const uint8_t*, size_t, uint64_t* id) {
   *id = ++nextId;
   auto reply = encodeCborFFI(std::string("pong"));
-  queue.push_back({NIMFFI_MSG_REPLY, *id, 0, NIMFFI_RET_OK, reply.value()});
+  std::lock_guard<std::mutex> guard(qmu);
+  queue.push_back({NIMFFI_MSG_REPLY, *id, 0, NIMFFI_RET_OK, reply.value(), currentStaticCtx});
   return NIMFFI_RET_OK;
 }
-int pollfake_poll(void*, int32_t timeoutMs, const PollResult** out) {
+int pollfake_poll(void* ctx, int32_t timeoutMs, const PollResult** out) {
+  // One result per thread: two contexts are polled from two threads at once.
+  static thread_local PollResult cur;
+  static thread_local std::vector<uint8_t> curPayload;
   std::unique_lock<std::mutex> guard(qmu);
-  if (queue.empty()) {
+  const auto next = std::find_if(queue.begin(), queue.end(), [&](const Msg& q) { return q.ctx == ctx; });
+  if (next == queue.end()) {
     guard.unlock();
     std::this_thread::sleep_for(std::chrono::milliseconds(timeoutMs));
     return NIMFFI_RET_TIMEOUT;
   }
-  Msg m = std::move(queue.front());
-  queue.pop_front();
+  Msg m = std::move(*next);
+  queue.erase(next);
   curPayload = std::move(m.payload);
   cur = PollResult{};
   cur.struct_size = sizeof(PollResult);
@@ -204,8 +210,47 @@ int main() {
   CHECK(lastAnswer().call == 506 && lastAnswer().ret == NIMFFI_RET_ERR);
   CHECK(text(lastAnswer().payload).find("no handler") != std::string::npos);
 
-  // the context is destroyed while another thread is in the middle of answering
+  // no arguments, and nothing to return
+  ctx.onHostTick([](Responder<std::string> respond) { respond.ok("tock"); });
+  pushReverse(507, "host_tick", {0xa0});
+  CHECK(ctx.poll() == 1);
+  CHECK(lastAnswer().call == 507 && decodeCborFFI<std::string>(lastAnswer().payload).value() == "tock");
+  ctx.onHostNotify([](const FetchHostHostCall&, Responder<void> respond) { respond.ok(); });
+  pushReverse(508, "host_notify", encodeCborFFI(FetchHostHostCall{"n"}).value());
+  CHECK(ctx.poll() == 1);
+  CHECK(lastAnswer().call == 508 && lastAnswer().ret == NIMFFI_RET_OK);
+  CHECK(lastAnswer().payload == std::vector<uint8_t>{0xf6});
+
+  // two listeners on one event; a handler removes the other and adds a third
+  int first = 0, second = 0, third = 0;
+  FakeCtx::ListenerHandle one, two;
+  one = ctx.addOnTickListener([&](const TickPayload&) {
+    if (++first == 2) {
+      CHECK(ctx.removeEventListener(two));
+      ctx.addOnTickListener([&](const TickPayload&) { ++third; });
+    }
+  });
+  two = ctx.addOnTickListener([&](const TickPayload&) { ++second; });
+  tickNow();
+  CHECK(ctx.poll() == 1 && first == 1 && second == 1);
+  tickNow();
+  CHECK(ctx.poll() == 1 && first == 2 && second == 1 && third == 0);
+  tickNow();
+  CHECK(ctx.poll() == 1 && first == 3 && second == 1 && third == 1);
+  CHECK(ctx.removeEventListener(one));
+
+  // static calls while another thread serves the instance
+  std::atomic<int> ticks{0};
+  ctx.addOnTickListener([&](const TickPayload&) { ++ticks; });
   std::thread loop([&] { ctx.runLoop(); });
+  for (int i = 0; i < 20; ++i) {
+    tickNow();
+    const auto answer = FakeCtx::ping();
+    CHECK(answer.isOk() && answer.value() == "pong");
+  }
+  while (ticks < 20) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+  // the context is destroyed while another thread is in the middle of answering
   holdReply = true;
   std::optional<Responder<std::string>> parked;
   std::atomic<bool> haveParked{false};

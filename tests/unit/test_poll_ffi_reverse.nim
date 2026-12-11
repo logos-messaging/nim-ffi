@@ -167,6 +167,25 @@ suite "a handler asks the host":
     check reply.retCode == RET_OK
     check cborDecode(payload, string).value == "told"
 
+  test "a CBOR null, as the C++ host answers a void call, is an ok":
+    var token: FFICtxToken
+    createCtx(token)
+    defer:
+      discard rev_destroy(token)
+
+    var req = cborEncode(RevNotifyReq(msg: "hi"))
+    var reqId: uint64
+    check rev_notify(token, encodedPtr(req), req.len.csize_t, addr reqId) == RET_OK
+
+    let (call, _) = pollFor(token, MsgReverseCall)
+    var answer = @[0xf6'u8]
+    check rev_reverse_reply(
+      token, call.id, RET_OK, encodedPtr(answer), answer.len.csize_t
+    ) == RET_OK
+    let (reply, payload) = pollFor(token, MsgReply)
+    check reply.retCode == RET_OK
+    check cborDecode(payload, string).value == "told"
+
   test "a call without parameters sends an empty CBOR map":
     var token: FFICtxToken
     createCtx(token)
