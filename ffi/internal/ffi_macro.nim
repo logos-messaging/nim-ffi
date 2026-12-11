@@ -2127,6 +2127,40 @@ proc buildFFIReverseProc(prc: NimNode, leading: seq[NimNode]): NimNode {.compile
     echo resultStmts.repr
   return resultStmts
 
+when defined(ffiPollMode):
+  proc registerPollReverse(
+      prc, userProcName: NimNode, wireName: string, timeoutMs: int
+  ) {.compileTime.} =
+    ## What a generator needs to type the host's side of a poll-mode reverse call: the
+    ## call, and the named map its arguments ride in (`<Name>HostCall`, as the macro writes it).
+    var paramMetas: seq[FFIParamMeta] = @[]
+    var fieldMetas: seq[FFIFieldMeta] = @[]
+    for (name, typ) in reverseParams(prc):
+      let typeName = nimTypeNameRepr(typ)
+      paramMetas.add(FFIParamMeta(name: $name, typeName: typeName))
+      fieldMetas.add(FFIFieldMeta(name: $name, typeName: typeName))
+    var argsTypeName = ""
+    if paramMetas.len > 0:
+      argsTypeName = reverseArgsTypeName($userProcName)
+      addFFIType(FFITypeMeta(name: argsTypeName, fields: fieldMetas))
+    let replyType = reverseReplyType(prc)
+    addFFIReverse(
+      FFIReverseMeta(
+        wireName: wireName,
+        nimProcName: $userProcName,
+        libName: currentLibName(),
+        params: paramMetas,
+        argsTypeName: argsTypeName,
+        replyTypeName:
+          if replyType.kind == nnkIdent and $replyType == "void":
+            ""
+          else:
+            nimTypeNameRepr(replyType),
+        timeoutMs: timeoutMs,
+        doc: extractDocComment(prc),
+      )
+    )
+
 macro ffiReverse*(args: varargs[untyped]): untyped =
   ## Declares a bodyless proc that the host implements at runtime.
   requireBeforeGenBindings("`.ffiReverse.`")
@@ -2142,16 +2176,17 @@ macro ffiReverse*(args: varargs[untyped]): untyped =
     if userProcName.kind == nnkPostfix:
       userProcName = userProcName[1]
     let pragmaArgs = resolveReversePragmaArgs(args[0 ..^ 2], userProcName)
-    for i in 1 ..< prc[3].len:
-      let group = prc[3][i]
-      for j in 0 ..< group.len - 2:
-        let where = "`.ffiReverse.` proc " & $userProcName & " parameter " & $group[j]
-        rejectRawPtrType(group[^2], where)
-        if isHandleType(group[^2]):
-          error(
-            where & ": an {.ffiHandle.} type cannot cross to the host in a reverse call"
-          )
-    return buildPollFFIReverseProc(prc, pragmaArgs.wireName, pragmaArgs.timeoutNode)
+    for (name, typ) in reverseParams(prc):
+      let where = "`.ffiReverse.` proc " & $userProcName & " parameter " & $name
+      rejectRawPtrType(typ, where)
+      if isHandleType(typ):
+        error(
+          where & ": an {.ffiHandle.} type cannot cross to the host in a reverse call"
+        )
+    let pollStmts =
+      buildPollFFIReverseProc(prc, pragmaArgs.wireName, pragmaArgs.timeoutNode)
+    registerPollReverse(prc, userProcName, pragmaArgs.wireName, pragmaArgs.timeoutMs)
+    return pollStmts
   else:
     return buildFFIReverseProc(prc, args[0 ..^ 2])
 
@@ -2371,6 +2406,31 @@ proc bindingsSrcPath(outDir, explicit, projectFull: string): string {.compileTim
     buildRelativePath(projectFull, outDir)
 
 when defined(ffiGenBindings):
+  template callbackReverseRegistry(): seq[FFIReverseMeta] =
+    ## The generators that only know the callback model's reverse calls are given none
+    ## under the poll model, where the C++ generator alone reads them. A template, not
+    ## a proc: the registry is read where the generator is called.
+    when defined(ffiPollMode):
+      newSeq[FFIReverseMeta]()
+    else:
+      ffiReverseRegistry()
+
+  template callbackTypeRegistry(): seq[FFITypeMeta] =
+    ## The same generators' types: without a poll-mode reverse call, the map its
+    ## arguments ride in would be a struct nothing uses.
+    when defined(ffiPollMode):
+      block:
+        var argsTypes: seq[string] = @[]
+        for r in ffiReverseRegistry():
+          argsTypes.add(r.argsTypeName)
+        var types: seq[FFITypeMeta] = @[]
+        for t in ffiTypeRegistry():
+          if t.name notin argsTypes:
+            types.add(t)
+        types
+    else:
+      ffiTypeRegistry()
+
   proc emitBindingsFor(
       lang: string, genProcs: seq[FFIProcMeta], libName, outDir, srcRel: string
   ) {.compileTime.} =
@@ -2379,13 +2439,13 @@ when defined(ffiGenBindings):
     of "rust":
       generateRustCrate(
         genProcs,
-        ffiTypeRegistry(),
+        callbackTypeRegistry(),
         libName,
         outDir,
         srcRel,
         ffiEventRegistry(),
         ffiConstRegistry(),
-        ffiReverseRegistry(),
+        callbackReverseRegistry(),
         ffiReverseEventRegistry(),
       )
     of "cpp", "c++":
@@ -2403,13 +2463,13 @@ when defined(ffiGenBindings):
     of "c":
       generateCBindings(
         genProcs,
-        ffiTypeRegistry(),
+        callbackTypeRegistry(),
         libName,
         outDir,
         srcRel,
         ffiEventRegistry(),
         ffiConstRegistry(),
-        ffiReverseRegistry(),
+        callbackReverseRegistry(),
         ffiReverseEventRegistry(),
       )
     of "cddl":

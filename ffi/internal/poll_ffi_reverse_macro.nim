@@ -8,8 +8,22 @@ import std/[macros, macrocache, strutils]
 import ../codegen/[meta, string_helpers]
 import ../ffi_msg
 
-proc reverseArgsTypeName(procName: string): string =
+proc reverseArgsTypeName*(procName: string): string =
   return snakeToPascalCase(camelToSnakeCase(procName)) & "HostCall"
+
+proc reverseParams*(prc: NimNode): seq[tuple[name, typ: NimNode]] =
+  ## The parameters in order. A grouped `a, b: T` is one node holding every name,
+  ## then the type and default.
+  var params: seq[tuple[name, typ: NimNode]] = @[]
+  for i in 1 ..< prc[3].len:
+    let group = prc[3][i]
+    for j in 0 ..< group.len - 2:
+      params.add((name: group[j], typ: group[^2]))
+  return params
+
+proc reverseReplyType*(prc: NimNode): NimNode =
+  ## `T` of `Future[Result[T, string]]`; only for a proc the builder has accepted.
+  return prc[3][0][1][1]
 
 const pollReverseWireNames = CacheSeq"ffi.pollReverseWireNames"
 
@@ -28,8 +42,14 @@ proc buildPollFFIReverseProc*(
   if prc.kind notin {nnkProcDef, nnkFuncDef}:
     error("`.ffiReverse.` must be applied to a proc declaration")
 
+  # A doc comment is how a bodyless proc keeps its doc, so it is not a body.
   let body = prc[^1]
-  if not (body.kind == nnkEmpty or (body.kind == nnkStmtList and body.len == 0)):
+  var hasBody = body.kind notin {nnkEmpty, nnkStmtList}
+  if body.kind == nnkStmtList:
+    for child in body:
+      if child.kind != nnkCommentStmt:
+        hasBody = true
+  if hasBody:
     error(
       "`.ffiReverse.` declares a call the host answers, so it takes no body; " &
         "remove the body of " & $prc[0]
@@ -42,7 +62,7 @@ proc buildPollFFIReverseProc*(
     error(
       "`.ffiReverse.` must return Future[Result[T, string]], got: " & retTypeNode.repr
     )
-  let valueType = retTypeNode[1][1]
+  let valueType = reverseReplyType(prc)
 
   var procNameNode = prc[0]
   if procNameNode.kind == nnkPostfix:
@@ -61,15 +81,11 @@ proc buildPollFFIReverseProc*(
   let argsTypeName = ident(reverseArgsTypeName(procNameStr))
   var fields: seq[NimNode] = @[]
   var assigns: seq[NimNode] = @[]
-  for i in 1 ..< formalParams.len:
-    let group = formalParams[i]
-    # A grouped `a, b: T` is one entry holding every name, then the type and default.
-    for j in 0 ..< group.len - 2:
-      let paramName = group[j]
-      fields.add(
-        newTree(nnkIdentDefs, postfix(paramName, "*"), group[^2], newEmptyNode())
-      )
-      assigns.add(newTree(nnkExprColonExpr, paramName, paramName))
+  for (paramName, paramType) in reverseParams(prc):
+    fields.add(
+      newTree(nnkIdentDefs, postfix(paramName, "*"), paramType, newEmptyNode())
+    )
+    assigns.add(newTree(nnkExprColonExpr, paramName, paramName))
   let stmts = newStmtList()
   var argsExpr: NimNode
   if fields.len == 0:

@@ -1,8 +1,9 @@
 ## The `<lib>.h` header of a `-d:ffiPollMode` build declares the poll shape.
 
-import std/strutils
+import std/[os, strutils]
 import unittest2
 import ffi/codegen/[meta, c]
+import ./fixture_gen
 
 proc field(n, t: string): FFIFieldMeta =
   FFIFieldMeta(name: n, typeName: t)
@@ -77,3 +78,26 @@ suite "generateCLibHeader: the poll mode":
   test "the codecs are still there for the requests and replies":
     check "timer_enc_" in header
     check "timer_dec_" in header
+
+proc generated(lang: string): string =
+  ## Every file the fixture's bindings come out as, in one string.
+  let gen = genFixtureBindings(
+    "poll_reverse_bindings_fixture",
+    lang,
+    ["-d:ffiPollMode", "--nimMainPrefix:libreverseargs"],
+  )
+  doAssert gen.exitCode == 0, "could not generate bindings for: " & lang
+  var text = ""
+  for path in walkDirRec(gen.outDir):
+    text.add(readFile(path))
+  return text
+
+suite "a poll-mode reverse call in the generated bindings":
+  test "C and Rust, which cannot answer it, get no struct for its arguments":
+    for lang in ["c", "rust"]:
+      let text = generated(lang)
+      check "reverseargs_sum" in text # the files were written
+      check "HostSumHostCall" notin text
+
+  test "C++, which answers it, does":
+    check "struct HostSumHostCall" in generated("cpp")

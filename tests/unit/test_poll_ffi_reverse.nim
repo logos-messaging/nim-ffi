@@ -6,6 +6,7 @@ import std/[os, strutils]
 import unittest2
 import results
 import ffi
+import ffi/codegen/meta
 import ./helpers
 
 type ReverseLib = ref object
@@ -50,6 +51,9 @@ proc hostTick*(): Future[Result[string, string]] {.ffiReverse, gcsafe.}
 proc rev_tick*(lib: ReverseLib): Future[Result[string, string]] {.ffi.} =
   return await hostTick()
 
+proc hostDocumented*(): Future[Result[string, string]] {.ffiReverse.} =
+  ## A doc comment is how a bodyless proc keeps its doc, so it is not a body.
+
 proc hostRenamed*(
   url: string
 ): Future[Result[string, string]] {.ffiReverse("asked_by_name", timeout = 300).}
@@ -58,6 +62,13 @@ proc rev_renamed*(
     lib: ReverseLib, url: string
 ): Future[Result[string, string]] {.ffi.} =
   return await hostRenamed(url)
+
+static:
+  # What the generators read: each reverse call, and the type its arguments ride in.
+  var seen: seq[string] = @[]
+  for r in ffiReverseRegistry():
+    seen.add(r.wireName & ":" & r.argsTypeName)
+  doAssert "host_sum:HostSumHostCall" in seen and "host_tick:" in seen
 
 proc rev_destroy*(lib: ReverseLib) {.ffiDtor.} =
   discard
@@ -152,6 +163,25 @@ suite "a handler asks the host":
 
     let (call, _) = pollFor(token, MsgReverseCall)
     check rev_reverse_reply(token, call.id, RET_OK, nil, 0) == RET_OK
+    let (reply, payload) = pollFor(token, MsgReply)
+    check reply.retCode == RET_OK
+    check cborDecode(payload, string).value == "told"
+
+  test "a CBOR null, as the C++ host answers a void call, is an ok":
+    var token: FFICtxToken
+    createCtx(token)
+    defer:
+      discard rev_destroy(token)
+
+    var req = cborEncode(RevNotifyReq(msg: "hi"))
+    var reqId: uint64
+    check rev_notify(token, encodedPtr(req), req.len.csize_t, addr reqId) == RET_OK
+
+    let (call, _) = pollFor(token, MsgReverseCall)
+    var answer = @[0xf6'u8]
+    check rev_reverse_reply(
+      token, call.id, RET_OK, encodedPtr(answer), answer.len.csize_t
+    ) == RET_OK
     let (reply, payload) = pollFor(token, MsgReply)
     check reply.retCode == RET_OK
     check cborDecode(payload, string).value == "told"

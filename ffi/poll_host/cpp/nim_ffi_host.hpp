@@ -19,7 +19,8 @@
 // Serving events and reverse calls. Nothing runs until someone serves the queue, and
 // handlers run on that thread, so they must return quickly (Host calls onSlowHandler
 // past setSlowHandlerLimit, 50 ms by default; set both before the first message).
-//   - no loop of its own:  runLoop() blocks the calling thread until stop().
+//   - no loop of its own:  runLoop() blocks the calling thread until stop(), or until
+//     the condition it was given holds.
 //   - a loop you can call each iteration:  poll() serves what is waiting and returns.
 //   - a loop with descriptor watchers (Qt, libuv, asio, epoll, kqueue, ...): watch fd()
 //     and call poll() when it is readable.
@@ -112,13 +113,7 @@ class Host {
                    what, static_cast<long long>(took.count()));
     };
   }
-  // A thread inside runLoop() is told to stop and waited for, so the Host is never
-  // freed under it. Not from a handler: that handler runs on the loop thread itself.
-  ~Host() {
-    stop_ = true;
-    waitLoopExit();
-    destroy();
-  }
+  ~Host() { close(); }
   Host(const Host&) = delete;
   Host& operator=(const Host&) = delete;
 
@@ -176,6 +171,15 @@ class Host {
     if (ctx_ == ctx || (ctx_ && owned_)) return;
     if (ctx_.exchange(nullptr)) failPending(NIMFFI_RET_CLOSED, "context replaced");
     attach(ctx);
+  }
+
+  // Ends runLoop() and waits for it, then destroys the context: no handler runs
+  // after this returns, even while someone still holds the Host. Not from a
+  // handler: that handler runs on the loop thread itself.
+  void close() {
+    stop_ = true;
+    waitLoopExit();
+    destroy();
   }
 
   void destroy() {
@@ -247,13 +251,16 @@ class Host {
   // Blocks the calling thread, serving messages as they arrive, until stop() or the
   // context closes. A stop() that arrives while nothing is running ends the next
   // runLoop() at once; each stop() ends one runLoop().
-  void runLoop() {
+  // `done`, if given, ends it too once it returns true: for a condition nothing would
+  // call stop() for, such as a deadline. It runs on this thread before each wait, so
+  // at least every 50 ms.
+  void runLoop(const std::function<bool()>& done = {}) {
     {
       std::lock_guard<std::mutex> guard(loop_mu_);
       looping_ = true;
       loop_thread_ = std::this_thread::get_id();
     }
-    while (ctx_ && !stop_.exchange(false)) {
+    while (ctx_ && !stop_.exchange(false) && !(done && done())) {
       void* c = ctx_.load();
       if (!c) break;
       waitReadable(lib_.poll_fd(c), kWaitSliceMs);
