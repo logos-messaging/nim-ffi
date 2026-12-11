@@ -1,3 +1,4 @@
+    // Routes each incoming reverse call to the right handler.
     using ReverseFn_ = std::function<void(std::uint64_t, const std::uint8_t*, std::size_t)>;
 
     void registerReverse_(const char* wireName, ReverseFn_ fn) {
