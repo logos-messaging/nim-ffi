@@ -2135,17 +2135,15 @@ when defined(ffiPollMode):
     ## call, and the named map its arguments ride in (`<Name>HostCall`, as the macro writes it).
     var paramMetas: seq[FFIParamMeta] = @[]
     var fieldMetas: seq[FFIFieldMeta] = @[]
-    for i in 1 ..< prc[3].len:
-      let group = prc[3][i]
-      for j in 0 ..< group.len - 2:
-        let typeName = nimTypeNameRepr(group[^2])
-        paramMetas.add(FFIParamMeta(name: $group[j], typeName: typeName))
-        fieldMetas.add(FFIFieldMeta(name: $group[j], typeName: typeName))
+    for (name, typ) in reverseParams(prc):
+      let typeName = nimTypeNameRepr(typ)
+      paramMetas.add(FFIParamMeta(name: $name, typeName: typeName))
+      fieldMetas.add(FFIFieldMeta(name: $name, typeName: typeName))
     var argsTypeName = ""
     if paramMetas.len > 0:
       argsTypeName = reverseArgsTypeName($userProcName)
       addFFIType(FFITypeMeta(name: argsTypeName, fields: fieldMetas))
-    let replyType = prc[3][0][1][1] # Future[Result[T, string]]
+    let replyType = reverseReplyType(prc)
     addFFIReverse(
       FFIReverseMeta(
         wireName: wireName,
@@ -2178,15 +2176,13 @@ macro ffiReverse*(args: varargs[untyped]): untyped =
     if userProcName.kind == nnkPostfix:
       userProcName = userProcName[1]
     let pragmaArgs = resolveReversePragmaArgs(args[0 ..^ 2], userProcName)
-    for i in 1 ..< prc[3].len:
-      let group = prc[3][i]
-      for j in 0 ..< group.len - 2:
-        let where = "`.ffiReverse.` proc " & $userProcName & " parameter " & $group[j]
-        rejectRawPtrType(group[^2], where)
-        if isHandleType(group[^2]):
-          error(
-            where & ": an {.ffiHandle.} type cannot cross to the host in a reverse call"
-          )
+    for (name, typ) in reverseParams(prc):
+      let where = "`.ffiReverse.` proc " & $userProcName & " parameter " & $name
+      rejectRawPtrType(typ, where)
+      if isHandleType(typ):
+        error(
+          where & ": an {.ffiHandle.} type cannot cross to the host in a reverse call"
+        )
     let pollStmts =
       buildPollFFIReverseProc(prc, pragmaArgs.wireName, pragmaArgs.timeoutNode)
     registerPollReverse(prc, userProcName, pragmaArgs.wireName, pragmaArgs.timeoutMs)
