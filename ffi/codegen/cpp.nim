@@ -47,7 +47,7 @@ const
   PollMethodTpl = staticRead("templates/cpp/poll_method.hpp.tpl")
   PollReverseNoteTpl = staticRead("templates/cpp/poll_reverse_note.hpp.tpl")
   PollStaticHostTpl = staticRead("templates/cpp/poll_static_host.hpp.tpl")
-  PollListenerTpl = staticRead("templates/cpp/poll_listener.hpp.tpl")
+  PollEventListenerTpl = staticRead("templates/cpp/poll_event_listener.hpp.tpl")
   PollEmitNoteTpl = staticRead("templates/cpp/poll_emit_note.hpp.tpl")
   PollResponderTpl = staticRead("templates/cpp/poll_responder.hpp.tpl")
   PollReverseTpl = staticRead("templates/cpp/poll_reverse.hpp.tpl")
@@ -707,7 +707,7 @@ proc emitPollClient(
   for ev in events:
     eventMethods.add(renderMemberDocComment(ev.doc))
     eventMethods.add(
-      PollListenerTpl.fillTpl(
+      PollEventListenerTpl.fillTpl(
         ("{{NAME}}", listenerName(ev)),
         ("{{PAYLOAD}}", ev.payloadTypeName),
         ("{{WIRE}}", ev.wireName),
