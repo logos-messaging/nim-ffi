@@ -2415,6 +2415,22 @@ when defined(ffiGenBindings):
     else:
       ffiReverseRegistry()
 
+  template callbackTypeRegistry(): seq[FFITypeMeta] =
+    ## The same generators' types: without a poll-mode reverse call, the map its
+    ## arguments ride in would be a struct nothing uses.
+    when defined(ffiPollMode):
+      block:
+        var argsTypes: seq[string] = @[]
+        for r in ffiReverseRegistry():
+          argsTypes.add(r.argsTypeName)
+        var types: seq[FFITypeMeta] = @[]
+        for t in ffiTypeRegistry():
+          if t.name notin argsTypes:
+            types.add(t)
+        types
+    else:
+      ffiTypeRegistry()
+
   proc emitBindingsFor(
       lang: string, genProcs: seq[FFIProcMeta], libName, outDir, srcRel: string
   ) {.compileTime.} =
@@ -2423,7 +2439,7 @@ when defined(ffiGenBindings):
     of "rust":
       generateRustCrate(
         genProcs,
-        ffiTypeRegistry(),
+        callbackTypeRegistry(),
         libName,
         outDir,
         srcRel,
@@ -2447,7 +2463,7 @@ when defined(ffiGenBindings):
     of "c":
       generateCBindings(
         genProcs,
-        ffiTypeRegistry(),
+        callbackTypeRegistry(),
         libName,
         outDir,
         srcRel,
