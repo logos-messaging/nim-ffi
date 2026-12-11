@@ -13,7 +13,9 @@ public:
     ReverseAnswer(std::weak_ptr<nim_ffi::Host> host, std::uint64_t callId)
         : host_(std::move(host)), callId_(callId) {}
     ~ReverseAnswer() {
-        sendText(NIMFFI_RET_ERR, "the handler dropped the call without answering");
+        // A static array: the destructor is noexcept, so it must not allocate.
+        static constexpr char kDropped[] = "the handler dropped the call without answering";
+        send(NIMFFI_RET_ERR, reinterpret_cast<const std::uint8_t*>(kDropped), sizeof(kDropped) - 1);
     }
     void sendText(int ret, const std::string& text) {
         send(ret, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
