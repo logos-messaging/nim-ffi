@@ -176,7 +176,7 @@ int main() {
   CHECK(decodeCborFFI<std::string>(lastAnswer().payload).value() == "body of u");
 
   // answered later, from another thread: the pump is free in between
-  Responder<std::string> held{std::weak_ptr<nim_ffi::Host>{}, 0};
+  std::optional<Responder<std::string>> held;
   std::atomic<bool> haveHeld{false};
   ctx.onFetchHost([&](const FetchHostHostCall&, Responder<std::string> respond) {
     held = respond;
@@ -186,9 +186,9 @@ int main() {
   pushReverse(503, "fetch_host", encodeCborFFI(FetchHostHostCall{"later"}).value());
   CHECK(ctx.poll() == 1 && haveHeld.load());
   CHECK(answerCount() == before);  // nothing answered yet
-  std::thread([held] { held.ok("late"); }).join();
+  std::thread([held] { held->ok("late"); }).join();
   CHECK(lastAnswer().call == 503 && decodeCborFFI<std::string>(lastAnswer().payload).value() == "late");
-  held.err("a second answer is ignored");
+  held->err("a second answer is ignored");
   CHECK(lastAnswer().call == 503 && lastAnswer().ret == NIMFFI_RET_OK);
 
   // a handler that drops its Responder: the library hears at once

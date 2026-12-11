@@ -7,6 +7,12 @@
 #include <unordered_map>
 
 namespace nim_ffi_detail {
+// Marks the Responder constructor as the generated client's own. A key rather than a
+// friend: this block is shared by every library header, whose contexts differ.
+struct ResponderKey {
+    explicit ResponderKey() = default;
+};
+
 // What every copy of a Responder shares: the call, and whether it was answered.
 class ReverseAnswer {
 public:
@@ -42,7 +48,7 @@ private:
 template <class T>
 class Responder {
 public:
-    Responder(std::weak_ptr<nim_ffi::Host> host, std::uint64_t callId)
+    Responder(nim_ffi_detail::ResponderKey, std::weak_ptr<nim_ffi::Host> host, std::uint64_t callId)
         : answer_(std::make_shared<nim_ffi_detail::ReverseAnswer>(std::move(host), callId)) {}
     void ok(const T& value) const {
         auto encoded = encodeCborFFI(value);
@@ -61,7 +67,7 @@ private:
 template <>
 class Responder<void> {
 public:
-    Responder(std::weak_ptr<nim_ffi::Host> host, std::uint64_t callId)
+    Responder(nim_ffi_detail::ResponderKey, std::weak_ptr<nim_ffi::Host> host, std::uint64_t callId)
         : answer_(std::make_shared<nim_ffi_detail::ReverseAnswer>(std::move(host), callId)) {}
     void ok() const { answer_->sendBytes(NIMFFI_RET_OK, {0xf6}); }
     void err(const std::string& message) const { answer_->sendText(NIMFFI_RET_ERR, message); }
