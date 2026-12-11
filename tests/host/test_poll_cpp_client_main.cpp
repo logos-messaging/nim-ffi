@@ -8,6 +8,7 @@
 #include <deque>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
@@ -19,6 +20,8 @@ static std::mutex qmu;
 static PollResult cur;
 static std::vector<uint8_t> curPayload;
 static uint64_t nextId = 0;
+static std::atomic<int> destroyed{0};
+static std::atomic<bool> holdReply{false}, replyHeld{false};
 static int fakeCtx = 1;
 
 extern "C" {
@@ -28,7 +31,7 @@ int pollfake_create(const uint8_t*, size_t, void** ctx, uint64_t* id) {
   queue.push_back({NIMFFI_MSG_REPLY, *id, 0, NIMFFI_RET_OK, {}});
   return NIMFFI_RET_OK;
 }
-int pollfake_destroy(void*) { return NIMFFI_RET_OK; }
+int pollfake_destroy(void*) { ++destroyed; return NIMFFI_RET_OK; }
 int pollfake_echo(void*, const uint8_t*, size_t, uint64_t* id) {
   *id = ++nextId;
   auto tick = encodeCborFFI(TickPayload{7});
@@ -82,6 +85,10 @@ struct ReverseAnswerSeen { uint64_t call; int ret; std::vector<uint8_t> payload;
 static std::mutex revMu;
 static std::vector<ReverseAnswerSeen> revAnswers;
 int pollfake_reverse_reply(void*, uint64_t call, int ret, const uint8_t* payload, size_t len) {
+  while (holdReply) {
+    replyHeld = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   std::lock_guard<std::mutex> guard(revMu);
   revAnswers.push_back({call, ret, std::vector<uint8_t>(payload, payload + len)});
   return NIMFFI_RET_OK;
@@ -92,7 +99,8 @@ int pollfake_shutdown(void) { return NIMFFI_RET_OK; }
 int main() {
   auto created = FakeCtx::create(std::string("t"), std::chrono::milliseconds(500));
   CHECK(created.isOk());
-  auto& ctx = *created.value();
+  auto owner = std::move(created.value());
+  auto& ctx = *owner;
 
   std::atomic<int64_t> seen{0};
   const auto handle = ctx.addOnTickListener([&](const TickPayload& t) { seen = t.n; });
@@ -195,6 +203,26 @@ int main() {
   CHECK(ctx.poll() == 1);
   CHECK(lastAnswer().call == 506 && lastAnswer().ret == NIMFFI_RET_ERR);
   CHECK(text(lastAnswer().payload).find("no handler") != std::string::npos);
+
+  // the context is destroyed while another thread is in the middle of answering
+  std::thread loop([&] { ctx.runLoop(); });
+  holdReply = true;
+  std::optional<Responder<std::string>> parked;
+  std::atomic<bool> haveParked{false};
+  ctx.onFetchHost([&](const FetchHostHostCall&, Responder<std::string> respond) {
+    parked = respond;
+    haveParked = true;
+  });
+  pushReverse(509, "fetch_host", encodeCborFFI(FetchHostHostCall{"z"}).value());
+  while (!haveParked) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  std::thread late([&] { parked->ok("too late"); });
+  while (!replyHeld) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(destroyed == 0);
+  owner.reset();
+  CHECK(destroyed == 1);  // now, not when the answering thread lets go of the host
+  loop.join();            // and nobody serves the queue any more
+  holdReply = false;
+  late.join();
   std::puts("ok");
   return 0;
 }

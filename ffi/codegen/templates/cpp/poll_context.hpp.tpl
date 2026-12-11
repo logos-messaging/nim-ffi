@@ -2,6 +2,9 @@ class {{CTX}} {
 public:
     {{CTX}}(const {{CTX}}&) = delete;
     {{CTX}}& operator=(const {{CTX}}&) = delete;
+    // Closes the host first: a late answer from another thread may keep it alive a moment
+    // longer, and no handler may run once the members below are gone.
+    ~{{CTX}}() { host_->close(); }
 
 {{CREATE_METHODS}}
     // Events and reverse calls are served by whoever runs the library's queue, on that
@@ -100,6 +103,5 @@ private:
     std::uint64_t nextListenerId_ = 0;
     std::condition_variable idle_;  // a run of a handler ended
 {{REVERSE_MEMBERS}}
-    // Last, so the context is destroyed before the state its handlers use.
     std::shared_ptr<nim_ffi::Host> host_;
 };

@@ -112,13 +112,7 @@ class Host {
                    what, static_cast<long long>(took.count()));
     };
   }
-  // A thread inside runLoop() is told to stop and waited for, so the Host is never
-  // freed under it. Not from a handler: that handler runs on the loop thread itself.
-  ~Host() {
-    stop_ = true;
-    waitLoopExit();
-    destroy();
-  }
+  ~Host() { close(); }
   Host(const Host&) = delete;
   Host& operator=(const Host&) = delete;
 
@@ -176,6 +170,15 @@ class Host {
     if (ctx_ == ctx || (ctx_ && owned_)) return;
     if (ctx_.exchange(nullptr)) failPending(NIMFFI_RET_CLOSED, "context replaced");
     attach(ctx);
+  }
+
+  // Ends runLoop() and waits for it, then destroys the context: no handler runs
+  // after this returns, even while someone still holds the Host. Not from a
+  // handler: that handler runs on the loop thread itself.
+  void close() {
+    stop_ = true;
+    waitLoopExit();
+    destroy();
   }
 
   void destroy() {
