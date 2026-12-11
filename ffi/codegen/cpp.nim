@@ -688,6 +688,10 @@ proc emitPollClient(
       else:
         cppParams(m)
     methods.add(renderMemberDocComment(m.doc))
+    if isStatic:
+      methods.add(
+        "    // Static: `timeout` defaults to 30 s, not to the one given to create()."
+      )
     methods.add(
       PollMethodTpl.fillTpl(
         ("{{STATIC}}", if isStatic: "static " else: ""),
