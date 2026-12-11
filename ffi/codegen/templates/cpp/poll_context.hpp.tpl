@@ -15,7 +15,8 @@ public:
     //             iteration or tick of a loop of your own, or, in a loop with descriptor
     //             watchers (Qt, libuv, asio, ...), when fd() is readable.
     // Handlers must return quickly. host() is the underlying nim_ffi::Host, for the
-    // slow-handler hook and anything the typed API does not cover.
+    // slow-handler hook and anything the typed API does not cover. Do not set
+    // host().onEvent(...): it replaces the hook the typed listeners are served through.
     // For epoll, kqueue and Windows wiring see nim_ffi_host.hpp.
 #ifndef NIM_FFI_NO_RUNLOOP
     void runLoop() { host_->runLoop(); }
