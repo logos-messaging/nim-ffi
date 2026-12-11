@@ -19,7 +19,8 @@
 // Serving events and reverse calls. Nothing runs until someone serves the queue, and
 // handlers run on that thread, so they must return quickly (Host calls onSlowHandler
 // past setSlowHandlerLimit, 50 ms by default; set both before the first message).
-//   - no loop of its own:  runLoop() blocks the calling thread until stop().
+//   - no loop of its own:  runLoop() blocks the calling thread until stop(), or until
+//     the condition it was given holds.
 //   - a loop you can call each iteration:  poll() serves what is waiting and returns.
 //   - a loop with descriptor watchers (Qt, libuv, asio, epoll, kqueue, ...): watch fd()
 //     and call poll() when it is readable.
@@ -250,13 +251,16 @@ class Host {
   // Blocks the calling thread, serving messages as they arrive, until stop() or the
   // context closes. A stop() that arrives while nothing is running ends the next
   // runLoop() at once; each stop() ends one runLoop().
-  void runLoop() {
+  // `done`, if given, ends it too once it returns true: for a condition nothing would
+  // call stop() for, such as a deadline. It runs on this thread before each wait, so
+  // at least every 50 ms.
+  void runLoop(const std::function<bool()>& done = {}) {
     {
       std::lock_guard<std::mutex> guard(loop_mu_);
       looping_ = true;
       loop_thread_ = std::this_thread::get_id();
     }
-    while (ctx_ && !stop_.exchange(false)) {
+    while (ctx_ && !stop_.exchange(false) && !(done && done())) {
       void* c = ctx_.load();
       if (!c) break;
       waitReadable(lib_.poll_fd(c), kWaitSliceMs);

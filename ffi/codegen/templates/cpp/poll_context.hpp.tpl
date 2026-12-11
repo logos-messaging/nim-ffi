@@ -9,7 +9,8 @@ public:
 {{CREATE_METHODS}}
     // Events and reverse calls are served by whoever runs the library's queue, on that
     // thread; calls such as the methods below serve it themselves while they wait.
-    //   runLoop(): blocks this thread and serves until stop(). For an app with no loop:
+    //   runLoop(): blocks this thread and serves until stop(), or until `done` returns
+    //             true if you pass it. For an app with no loop:
     //               ctx->runLoop();   // or on a thread of yours, with stop() from another
     //   poll():    serves what is waiting and returns at once; call it once per
     //             iteration or tick of a loop of your own, or, in a loop with descriptor
@@ -19,7 +20,7 @@ public:
     // host().onEvent(...): it replaces the hook the typed listeners are served through.
     // For epoll, kqueue and Windows wiring see nim_ffi_host.hpp.
 #ifndef NIM_FFI_NO_RUNLOOP
-    void runLoop() { host_->runLoop(); }
+    void runLoop(const std::function<bool()>& done = {}) { host_->runLoop(done); }
 #endif
     size_t poll() { return host_->poll(); }
     void stop() { host_->stop(); }

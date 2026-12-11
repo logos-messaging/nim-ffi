@@ -239,6 +239,11 @@ int main() {
   CHECK(ctx.poll() == 1 && first == 3 && second == 1 && third == 1);
   CHECK(ctx.removeEventListener(one));
 
+  // runLoop(done) returns on its own condition, with nobody calling stop()
+  int checks = 0;
+  ctx.runLoop([&] { return ++checks > 1; });
+  CHECK(checks == 2);
+
   // static calls while another thread serves the instance
   std::atomic<int> ticks{0};
   ctx.addOnTickListener([&](const TickPayload&) { ++ticks; });
