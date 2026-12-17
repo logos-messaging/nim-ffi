@@ -199,20 +199,21 @@ proc emitEventDispatcher(
   lines.add("")
   for ev in events:
     let methodName = listenerName(ev)
+    let payloadCpp = nimTypeToCpp(ev.payloadTypeName)
     lines.add(renderMemberDocComment(ev.doc))
     lines.add(
       "    ListenerHandle $1(std::function<void(const $2&)> handler) {" %
-        [methodName, ev.payloadTypeName]
+        [methodName, payloadCpp]
     )
     lines.add(
       "        auto owned = std::make_unique<TypedListener<$1>>(std::move(handler));" %
-        [ev.payloadTypeName]
+        [payloadCpp]
     )
     lines.add("        auto* raw = owned.get();")
     lines.add("        const auto id = $1_add_event_listener(" % [libName])
     lines.add(
       "            ptr_, \"$1\", &$2::typedTrampoline<$3>, raw);" %
-        [ev.wireName, ctxTypeName, ev.payloadTypeName]
+        [ev.wireName, ctxTypeName, payloadCpp]
     )
     lines.add("        if (id == 0) return ListenerHandle{0};")
     lines.add("        std::lock_guard<std::mutex> lock(listenersMu_);")
@@ -713,7 +714,7 @@ proc emitPollClient(
     eventMethods.add(
       PollEventListenerTpl.fillTpl(
         ("{{NAME}}", listenerName(ev)),
-        ("{{PAYLOAD}}", ev.payloadTypeName),
+        ("{{PAYLOAD}}", nimTypeToCpp(ev.payloadTypeName)),
         ("{{WIRE}}", ev.wireName),
       )
     )

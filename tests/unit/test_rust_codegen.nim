@@ -96,6 +96,14 @@ suite "generateTypesRs: seq[byte] rides as a CBOR byte string":
     check not needsSerdeBytes(plain, @[])
     check "serde_bytes" notin generateCargoToml("lib", needsSerdeBytes(plain, @[]))
 
+  test "the args or the reply of a reverse call alone pulls in serde_bytes":
+    let bytesArgs = FFIReverseMeta(argsTypeName: "seq[byte]", replyTypeName: "string")
+    let bytesReply = FFIReverseMeta(argsTypeName: "string", replyTypeName: "seq[byte]")
+    let noBytes = FFIReverseMeta(argsTypeName: "", replyTypeName: "")
+    check needsSerdeBytes(@[], @[], reverse = @[bytesArgs])
+    check needsSerdeBytes(@[], @[], reverse = @[bytesReply])
+    check not needsSerdeBytes(@[], @[], reverse = @[noBytes])
+
 suite "reverse FFI: the Rust wrapper hands the impl box to the library":
   setup:
     let procs = @[
