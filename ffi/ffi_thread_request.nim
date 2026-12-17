@@ -20,6 +20,24 @@ func payloadTooLarge*(len: csize_t): bool =
     len > csize_t(high(int)) or
     (MaxRequestPayloadBytes > 0 and len > csize_t(MaxRequestPayloadBytes))
 
+proc payloadRefusal*(data: ptr byte, len: csize_t): tuple[code: cint, why: string] =
+  ## Why a C export must refuse the host's buffer; `RET_OK` when it is usable and
+  ## `len` fits an int. Runs before any conversion: a Defect in an export reaches
+  ## the host as a 0 return, which reads as `RET_OK`.
+  if payloadTooLarge(len):
+    let cap =
+      if MaxRequestPayloadBytes > 0:
+        MaxRequestPayloadBytes
+      else:
+        high(int)
+    return (
+      RET_TOO_LARGE,
+      "request payload of " & $len & " bytes exceeds the " & $cap & " byte cap",
+    )
+  if data.isNil() and len > 0:
+    return (RET_INVALID_ARGUMENT, "request payload is NULL but its length is: " & $len)
+  return (RET_OK, "")
+
 type
   QueueLink* = object
     ## Where a request sits in one outbound queue; it is its own node, so a
