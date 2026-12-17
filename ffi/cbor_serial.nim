@@ -40,4 +40,6 @@ proc cborDecodePtr*[T](
   ## Convenience for ptr+len buffers.
   if dataLen <= 0:
     return cborDecode(default(seq[byte]), T)
+  if data.isNil():
+    return err("CBOR buffer is NULL but its length is: " & $dataLen)
   cborDecode(toOpenArray(data, 0, dataLen - 1), T)
