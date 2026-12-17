@@ -32,7 +32,7 @@ proc payloadRefusal*(data: ptr byte, len: csize_t): tuple[code: cint, why: strin
         high(int)
     return (
       RET_TOO_LARGE,
-      "request payload of " & $len & " bytes exceeds the " & $cap & " byte cap",
+      "request payload exceeds the byte cap of: " & $cap & ", its length is: " & $len,
     )
   if data.isNil() and len > 0:
     return (RET_INVALID_ARGUMENT, "request payload is NULL but its length is: " & $len)
