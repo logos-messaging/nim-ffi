@@ -439,7 +439,7 @@ proc evNames(
 
 proc emitEventMachinery(
     lines: var seq[string],
-    reg: CTypeReg,
+    reg: var CTypeReg,
     libType, libName: string,
     events: seq[FFIEventMeta],
 ) =
@@ -448,10 +448,10 @@ proc emitEventMachinery(
   lines.add("/* Event listener machinery */")
   for ev in events:
     let n = evNames(libType, libName, ev)
-    let payC = ev.payloadTypeName
+    let payC = ensureCType(reg, ev.payloadTypeName).cType
     let payFree = freeStmt(reg, payC, "payload")
     lines.add(
-      "typedef void (*" & n.fnType & ")(const " & payC & "* evt, void* user_data);"
+      "typedef void (*" & n.fnType & ")(" & byPtrConst(payC) & " evt, void* user_data);"
     )
     lines.add(
       "typedef struct { " & n.fnType & " fn; void* user_data; } " & n.boxType & ";"

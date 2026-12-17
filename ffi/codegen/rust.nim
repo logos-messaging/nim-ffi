@@ -104,8 +104,14 @@ func typeUsesBytes(typeName: string): bool =
     t = t.elem
   t.kind == ftBytes
 
-func needsSerdeBytes*(types: seq[FFITypeMeta], procs: seq[FFIProcMeta]): bool =
-  ## True if a field, a parameter or a return type maps to `serde_bytes::ByteBuf`.
+func needsSerdeBytes*(
+    types: seq[FFITypeMeta],
+    procs: seq[FFIProcMeta],
+    events: seq[FFIEventMeta] = @[],
+    reverse: seq[FFIReverseMeta] = @[],
+): bool =
+  ## True if a field, a parameter, a return type, an event payload, or the args
+  ## or reply of a reverse call maps to `serde_bytes::ByteBuf`.
   ## `types` holds every struct. Thus a scan of the fields also finds the bytes
   ## in a nested struct.
   for t in types:
@@ -118,6 +124,13 @@ func needsSerdeBytes*(types: seq[FFITypeMeta], procs: seq[FFIProcMeta]): bool =
         return true
     if p.returnTypeName.len > 0 and typeUsesBytes(p.returnTypeName):
       return true
+  for ev in events:
+    if typeUsesBytes(ev.payloadTypeName):
+      return true
+  for r in reverse:
+    for typeName in [r.argsTypeName, r.replyTypeName]:
+      if typeName.len > 0 and typeUsesBytes(typeName):
+        return true
   false
 
 proc generateCargoToml*(libName: string, needsBytes = false): string =
@@ -427,7 +440,7 @@ proc generateApiRs*(
         EventTrampolineTpl.fillTpl(
           ("{{EVENT_SNAKE}}", camelToSnakeCase(ev.nimProcName)),
           ("{{EVENT}}", capitalizeFirstLetter(ev.nimProcName)),
-          ("{{PAYLOAD}}", ev.payloadTypeName),
+          ("{{PAYLOAD}}", nimTypeToRust(ev.payloadTypeName)),
         )
       )
       lines.add("")
@@ -506,7 +519,7 @@ proc generateApiRs*(
           ("{{WIRE}}", ev.wireName),
           ("{{EVENT_SNAKE}}", camelToSnakeCase(ev.nimProcName)),
           ("{{EVENT}}", capitalizeFirstLetter(ev.nimProcName)),
-          ("{{PAYLOAD}}", ev.payloadTypeName),
+          ("{{PAYLOAD}}", nimTypeToRust(ev.payloadTypeName)),
         )
       )
       lines.add("")
@@ -646,7 +659,7 @@ proc generateRustCrate*(
 
   writeOutputFile(
     buildPath(outputDir, "Cargo.toml"),
-    generateCargoToml(libName, needsSerdeBytes(types, procs)),
+    generateCargoToml(libName, needsSerdeBytes(types, procs, events, reverse)),
   )
   writeOutputFile(
     buildPath(outputDir, "build.rs"), generateBuildRs(libName, nimSrcRelPath)
