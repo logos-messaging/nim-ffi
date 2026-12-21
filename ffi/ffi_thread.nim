@@ -65,8 +65,8 @@ proc submit(
     return refuse(
       ffiRequest,
       RET_TOO_LARGE,
-      "request payload of " & $payloadLen & " bytes exceeds the " &
-        $MaxRequestPayloadBytes & " byte cap",
+      "request payload exceeds the byte cap of: " & $MaxRequestPayloadBytes &
+        ", its length is: " & $payloadLen,
     )
 
   when defined(ffiPollMode):

@@ -1048,6 +1048,11 @@ proc buildFFIProc(prc: NimNode, isStatic: bool): NimNode {.compileTime.} =
     for stmt in guard:
       ffiBody.add(stmt)
 
+    ffiBody.add quote do:
+      let refusal = payloadRefusal(reqCbor, reqCborLen)
+      if refusal.code != RET_OK:
+        return `targetIdent`.reject(refusal.code, refusal.why)
+
     let reqPtrIdent = genSym(nskLet, "reqPtr")
     let reqNameLit = newLit($unwrapPostfix(reqTypeName))
     ffiBody.add quote do:
@@ -1471,6 +1476,10 @@ macro ffiCtor*(args: varargs[untyped]): untyped =
         return RET_ERR
       ctxOut[] = FFICtxToken(nil)
       reqId[] = 0
+      let refusal = payloadRefusal(reqCbor, reqCborLen)
+      if refusal.code != RET_OK:
+        setLastError("ffiCtor: " & refusal.why)
+        return refusal.code
       let `ctxSym` = `poolIdent`.createFFIContext().valueOr:
         setLastError("ffiCtor: failed to create FFIContext: " & $error)
         return RET_ERR
@@ -1507,6 +1516,10 @@ macro ffiCtor*(args: varargs[untyped]): untyped =
       let `replyTo` = replyTarget(nil, callback, userData)
       if `replyTo`.missing():
         setLastError("callback must not be NULL")
+        return FFICtxToken(nil)
+      let refusal = payloadRefusal(reqCbor, reqCborLen)
+      if refusal.code != RET_OK:
+        `replyTo`.refuse("ffiCtor: " & refusal.why)
         return FFICtxToken(nil)
       let `ctxSym` = `poolIdent`.createFFIContext().valueOr:
         `replyTo`.refuse("ffiCtor: failed to create FFIContext: " & $error)

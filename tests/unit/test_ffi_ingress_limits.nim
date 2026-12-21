@@ -74,6 +74,6 @@ suite "request ingress limits":
     let oversized =
       sendRequestToFFIThread(ctx, echoReq(repeat('x', MaxRequestPayloadBytes + 1)))
     check oversized.isErr() and
-      "exceeds the " & $MaxRequestPayloadBytes & " byte cap" in oversized.error
+      "exceeds the byte cap of: " & $MaxRequestPayloadBytes in oversized.error
 
     check sendRequestToFFIThread(ctx, echoReq("small")).isOk()
