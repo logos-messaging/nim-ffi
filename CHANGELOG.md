@@ -125,6 +125,15 @@ All notable changes to this project are documented in this file.
   compile. The payload now maps like any other field, e.g. `seq[byte]` is
   `NimFfiBytes` in C, and the Rust crate gets its `serde_bytes` dependency. The
   crate also gets it for a `{.ffiReverse.}` call whose args or reply is bytes.
+- **A bad request buffer is refused instead of crashing the host** (#211). A
+  `{.ffiCtor.}` export read through a NULL pointer that came with a non-zero
+  length, and a length above `int.high` raised a `RangeDefect`, which a host could
+  read as `RET_OK` for a call that was never answered. Every `{.ffi.}`,
+  `{.ffiStatic.}` and `{.ffiCtor.}` export now checks the buffer first. Callback
+  hosts get `RET_ERR` (a NULL token from a ctor) and the reason in the callback.
+  Poll-mode hosts get `RET_TOO_LARGE` or `RET_INVALID_ARGUMENT`, and the reason in
+  `<lib>_last_error()`. A method or static call that passes NULL with a length is
+  no longer read as an empty request.
 - **A library builds with `--ic:on` on Nim 2.4** (#255). `--ic:on` compiles each
   module in its own process, so a `{.compileTime.}` var did not cross modules: a
   `.ffi.` proc did not see a `declareLibrary` in an imported module, and
