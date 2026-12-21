@@ -8,7 +8,7 @@ license = "MIT or Apache License 2.0"
 requires "nim >= 2.2.6"
 requires "chronos"
 requires "chronicles"
-requires "https://github.com/logos-messaging/nim-ffi >= 0.3.0"
+requires "https://github.com/logos-messaging/nim-ffi >= 0.4.0"
 
 const nimFlags = "--mm:orc -d:chronicles_log_level=WARN"
 

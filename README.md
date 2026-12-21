@@ -12,7 +12,7 @@ No hand-written `.h` files, no manual request enums, no shared-memory plumbing.
 Add nim-ffi to your library's `.nimble`, then `import ffi`:
 
 ```nim
-requires "https://github.com/logos-messaging/nim-ffi >= 0.3.0"
+requires "https://github.com/logos-messaging/nim-ffi >= 0.4.0"
 ```
 
 ## Mental model
@@ -438,6 +438,9 @@ doAssert ffiReverseImplemented("fetch_host_clock").get()
 ```
 
 ### The poll mode (`-d:ffiPollMode`)
+
+**Experimental.** The poll ABI and its hosts can still change between minor
+releases.
 
 Built with `-d:ffiPollMode`, the same source exports the poll ABI instead: no
 callbacks, every export answers with a message read from `<lib>_poll()`, and
