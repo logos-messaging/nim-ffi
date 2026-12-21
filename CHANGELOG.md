@@ -119,6 +119,12 @@ All notable changes to this project are documented in this file.
   by choice. The queue-depth and CBOR element limits are unchanged.
 
 ### Fixed
+- **An `{.ffiEvent.}` payload that is not a struct generates valid bindings**
+  (#176). With a `seq[byte]`, `seq[T]`, `Option[T]`, `string` or `int` payload the
+  C, C++ and Rust generators wrote the Nim type name, so the bindings did not
+  compile. The payload now maps like any other field, e.g. `seq[byte]` is
+  `NimFfiBytes` in C, and the Rust crate gets its `serde_bytes` dependency. The
+  crate also gets it for a `{.ffiReverse.}` call whose args or reply is bytes.
 - **A bad request buffer is refused instead of crashing the host** (#211). A
   `{.ffiCtor.}` export read through a NULL pointer that came with a non-zero
   length, and a length above `int.high` raised a `RangeDefect`, which a host could
