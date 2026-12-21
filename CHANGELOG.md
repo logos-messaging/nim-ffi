@@ -4,7 +4,26 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+Breaking release. The `abi = c` wire is gone and CBOR is the only wire; the C
+binding drops `NimFfiStr` for `const char*` and renames `NIMFFI_RET_ERROR` to
+`NIMFFI_RET_ERR`; the event-queue defines gain an `ffi` prefix; an event-queue
+overflow drops and counts instead of wedging the context; and `not_responding`
+/ `responding` carry a `reason`.
+
+New surface: the poll mode (`-d:ffiPollMode`) with C and C++ hosts and a typed
+C++ client, reverse FFI (`{.ffiReverse.}`, `{.ffiReverseEvent.}`), `{.ffi.}`
+routing by signature shape, pooled contexts that are recycled,
+`<lib>_shutdown()`, and per-call timeouts and progress callbacks in the Rust and
+C++ bindings. The poll mode and reverse FFI are experimental.
+
 ### Added
+- **The poll mode (`-d:ffiPollMode`), experimental.** The same source exports a
+  second ABI with no callbacks: a request export returns a request id, and the
+  host reads replies, events and reverse calls as messages from `<lib>_poll()`,
+  on its own thread. `<lib>_poll_fd()` gives a handle to wait on, for a host
+  with its own event loop. The context starts no event thread and emits no
+  listener exports. The poll ABI and its hosts can still change between minor
+  releases.
 - **A typed C++ client for the poll mode.** Under `-d:ffiPollMode` the C++
   generator emits the poll-shaped declarations and a `<Lib>Ctx` class over
   `nim_ffi::Host`: `create(...)`, one typed method per proc (static ones
@@ -63,7 +82,6 @@ All notable changes to this project are documented in this file.
   existing `ctx.echo(..)` calls are unchanged. A Rust-side timeout only stops
   the wait: the Nim handler runs to completion. Statics and `create` /
   `new_async` still take a plain `Duration` (always bounded).
-
 - **C++: per-call timeout, same shape as Rust.** `ctx->withTimeout(limit)`
   returns a `<Lib>Calls` view whose sync and `*Async` calls use `limit`;
   `std::nullopt` waits with no limit. The ctx derives from the view, so
@@ -74,6 +92,94 @@ All notable changes to this project are documented in this file.
   `withProgress(f)` (C++) on a ctx or a calls view call `f(elapsed)` each time a
   handler still runs (`RET_STALE_WARN`, about every 5 s). The callback runs on a
   library thread and may still fire after a timeout, until the handler ends.
+- `ffi/ffi_wake.nim`: a level-triggered wake signal whose handle a host can wait
+  on, built on each OS's own primitive (eventfd on Linux, a kqueue with an
+  `EVFILT_USER` event on macOS and the BSDs, a manual-reset Event on Windows).
+  The poll mode uses it to tell a host that a message waits.
+- `declareLibrary` exports `<lib>_shutdown()`, declared in the generated C and
+  C++ headers and wrapped by the Rust crate as `<Lib>Ctx::shutdown()`. It stops
+  every context the pool still holds, the `{.ffiStatic.}` one included, and
+  returns 0 when they all stopped. A context the host still owned runs its
+  `{.ffiDtor.}` on the way out and is then quarantined, so a later call on it
+  fails instead of queueing to a thread that is gone.
+- Experimental reverse FFI (#153). `{.ffiReverse.}` declares a bodyless proc
+  that the host implements at runtime through `<lib>_set_<wire>_impl` and
+  answers through `<lib>_reverse_reply`, under a per-call deadline.
+  `{.ffiReverseEvent.}` declares a handler that runs when the host calls
+  `<lib>_emit_<wire>`. The C, C++ and Rust bindings get typed helpers: the C
+  ones that encode return `NIMFFI_RET_ERR` with the reason in a `char** err`,
+  and the C++ and Rust ones return `Result<void>` / `Result<(), String>` whose
+  error names the operation, the wire name and the encode error or
+  `NIMFFI_RET_*` code.
+- Host implementations run on per-context reverse worker threads
+  (`-d:ffiReverseWorkers`, default 1), never on the FFI thread, and may block.
+  An implementation is called with `(ctx, call_id, args, args_len, user_data)`,
+  where `ctx` is the token of the context that made the call; the C reply
+  helpers take it, so a reply deferred past a destroy fails cleanly. At most
+  `-d:ffiReverseQueueDepth` calls (default 1024) wait for one. A worker stuck past
+  `ReverseWorkerStallMs` emits `reverse_worker_blocked`; an unanswered or
+  queue-full call emits `reverse_call_timeout`. A recycle that
+  outlasts a running implementation quarantines the slot with
+  `RecycleFailure.ReverseImplBlocked`.
+- `<lib>_set_<wire>_impl` takes a `release` callback: the library owns
+  `user_data` and releases it after the last running invocation, so replacing
+  an implementation from any thread, or from inside itself, is safe. The C++
+  and Rust bindings use it, and catch an exception or a panic in the
+  implementation. Replies are first-wins, lengths are checked before use, and
+  a reverse call fails at once once a recycle or shutdown has begun.
+- `ffiReverseImplemented(wire)` and `ffiReverseMissing(wires)` tell code on the
+  FFI processing thread which host implementations are registered, so a library
+  can reject an unfulfilled interface up front instead of on its first call.
+  They return a `Result`, an error off the FFI thread, and are meaningful in a
+  request the host sends after registering, not in the `{.ffiCtor.}`. Wire
+  names resolve to impl ids at compile time.
+- Each `{.ffi.}` proc's `##` doc comment reaches the generated C header as a
+  `/** ... */` block above the declaration and its wrapper.
+- `genBindings()` fails compilation when a library declares an `{.ffiCtor.}` but
+  no `{.ffiDtor.}`, so the context a constructor builds always has a way to be
+  released.
+- `{.ffiEvent.}` now accepts multiple parameters. The macro synthesises and
+  registers an envelope object (`<WireNamePascalCase>Payload`) whose fields are
+  the parameters and dispatches an instance of it, so multi-field events no
+  longer need a hand-written payload type. A single parameter still rides the
+  wire directly (a scalar, or an existing `{.ffi.}` object). The foreign
+  bindings gain the envelope as a first-class struct plus a typed handler.
+- `{.ffiExport.}`, for simple synchronous C exports, from the 0.2 line. Each
+  wrapper carries `raises: []` and catches every exception of the body, because
+  an exception must not cross the C ABI. A return type with no C ABI mapping is
+  a compile error. `int` maps to `long long`, so a 64-bit value keeps its full
+  width. A `string` return rides in a buffer that belongs to the calling thread
+  and stays valid until that thread calls another string export.
+- Pooled FFI contexts are recycled instead of destroyed. Each slot builds its
+  worker thread, its event thread and its signal fds once, then reuses them, so
+  repeated create/destroy no longer churns fds past `FD_SETSIZE`. The `ffiDtor`
+  asks the FFI thread to drain the in-flight handlers, free the library and
+  return the slot, while the threads stay alive. A recycle also fails every
+  request still queued for that slot, because such a request carries the
+  `userData` of a host that is gone.
+- `{.ffi.}` now picks the path from the shape of the signature. One pragma
+  covers the context method, the static call, the synchronous export, the
+  destructor and the event. `ffi/internal/ffi_route.nim` holds the rules:
+
+  | Shape | Path |
+  |---|---|
+  | The first parameter is the library type or an `{.ffiHandle.}` type | Context method |
+  | No receiver, and the result is `Future[Result[T, string]]` | Static call |
+  | No parameters, and the result is a plain Nim type | Synchronous export |
+  | A library receiver, and no result or `Future[void]` | Destructor |
+  | A payload parameter, and no result | Event |
+
+  Every shape that the router claims failed to compile under any other pragma
+  before, so the router only turns a compile error into the intended meaning.
+
+  `{.ffiStatic.}`, `{.ffiExport.}`, `{.ffiDtor.}` and `{.ffiEvent.}` still work.
+  Each one now asserts its shape and names the right pragma when the shape does
+  not match.
+
+  `{.ffiCtor.}` stays explicit, because its shape is not free. A ctor differs
+  from a static call by one token: the type inside `Result`. A static call that
+  returns the library type builds today and exports a working C symbol, so a
+  router would silently give it the ctor ABI instead.
 
 ### Changed
 - **`not_responding` and `responding` carry a `reason`.** `heartbeat` means the
@@ -112,11 +218,78 @@ All notable changes to this project are documented in this file.
   says why through the new `<lib>_last_error()` (thread-local), and
   `<lib>_static_ctx()` names the context `{.ffiStatic.}` replies arrive on.
   `{.ffiRaw.}` is a compile error under `-d:ffiPollMode`.
-- **The request payload cap is opt-in.** `-d:ffiMaxRequestPayloadBytes` now
-  defaults to `0` (unlimited) instead of 8 MiB. The size bound
-  is a host responsibility, like the trusted-caller note for `abi = c`: a host
-  that forwards untrusted bytes must cap them. This relaxes the SEC-08 default
-  by choice. The queue-depth and CBOR element limits are unchanged.
+- **FFI parameter names no longer collide with generated request internals.**
+  Names such as `callback`, `userData`, `T`, and `request` remain available to
+  user APIs and keep their original CBOR field names.
+- **Cross-compiled bindings now land in `ffiOutputDir`.** `genBindings` joined
+    paths with the target OS's separator, so building for another OS wrote
+    backslash-named files into the working directory. `nim check` now fails with a
+    diagnostic instead of silently skipping generation; pass
+    `--experimental:vmopsDanger`, or generate with `nim c --compileOnly`.
+- **The generated `NIMFFI_RET_*` codes come from the Nim constants.** The four
+  codes were typed by hand in the C template, the C++ template and the Rust
+  generator, and they had already drifted: the C header defined
+  `NIMFFI_RET_ERROR` where every other copy defined `NIMFFI_RET_ERR`. All three
+  generators now render their block from `ffi/ret_codes.nim`, so the C header
+  spells the failure code `NIMFFI_RET_ERR` and the Rust crate gains the
+  `NIMFFI_RET_ERR` constant it lacked. A C host that used the old name must
+  rename it.
+- **`<lib>_ctx_destroy` now takes the library's threads down with the last
+  context.** A destroy still recycles, handing the slot's thread pair to the next
+  owner; once no context is live the pool joins that pair, and the next create
+  restarts it. Before, those threads outlived every destroy, so the C runtime
+  finalized the library under them and the process crashed at exit. A cycle still
+  costs no fd: the slot keeps its `ThreadSignalPtr`s, and each thread closes its
+  chronos dispatcher on the way out.
+- **The event-queue defines are `ffi`-prefixed.** `-d:EventQueueCapacity`,
+  `-d:MaxEventPayloadBytes` and `-d:MaxEventNameBytes` are now
+  `-d:ffiEventQueueCapacity`, `-d:ffiMaxEventPayloadBytes` and
+  `-d:ffiMaxEventNameBytes`, so they cannot collide with another package's
+  defines. The Nim constant names are unchanged.
+- **A submit is rejected once its queue is full.** The ingress queue took every
+  request a producer offered, so a producer faster than the FFI thread, or any
+  producer once that thread is wedged, grew memory without bound. A submit is
+  now rejected once its ingress queue holds `-d:ffiRequestQueueDepth` (1024)
+  requests. Ingress is sharded over 16 queues, so a context holds at most 16384
+  requests. The rejection comes back as the error the submit already returns,
+  which the generated entry points report as `RET_ERR` through the callback.
+  `-d:ffiMaxRequestPayloadBytes` caps the CBOR buffer of one request. It
+  defaults to `0` (unlimited): the size bound is a host responsibility, and a
+  host that forwards untrusted bytes must cap them.
+
+### Removed
+- **`NimFfiStr` and its `nimffi_str()` wrapper are gone from the C binding.** A
+  Nim `string`/`cstring` now maps to a plain `const char*`, so a request field
+  takes a string literal directly (`EchoRequest req = {"hello"}`) and a reply
+  string is read without `.data`. The pointer-to-length pair only ever carried
+  a length C could already get from `strlen`, at the cost of a wrapper call at
+  every call site. The one behaviour lost is a string carrying embedded NUL
+  bytes, which now truncates at the first one — `seq[byte]`/`NimFfiBytes`
+  remains the binary-safe type. C++, Rust and Go bindings are unaffected; they
+  never used these types.
+- **The `abi = c` wire is gone; CBOR is the only wire.** `declareLibrary` takes
+  the library name and its type alone, and no annotation accepts an
+  `"abi = ..."` argument. With it go the `_CWire` companions and their codec
+  (`c_macro_helpers.nim`, `c_wire.nim`), the CBOR-free scalar fast path
+  (`ffi_scalar.nim`, `-d:ffiAllowScalarSkip`), the second C header shape
+  (`generateCAbiLibHeader`), `examples/echo/c_abi_bindings/`, and the
+  `*_c_abi_*` tasks, tests and CI jobs, along with the `bench_codec` benchmark
+  that compared the two wires. A 0.3.x library that declared `abi = c` moves to
+  CBOR by dropping the argument and regenerating its bindings.
+- **`ffi/logging.nim`**, 98 vendored lines that every FFI thread called on
+  start. Each call re-installed the process-global chronicles writer, so up to
+  32 threads raced on it, and the module reconfigured the log level of the host
+  that loads the library. The repo compiles with a single chronicles sink, so
+  the writer install was a no-op anyway and only the level change survived.
+  A host configures chronicles itself.
+- `declareLibrary`'s `headerBanner` argument, which nothing passed.
+- `SharedSeq` / `allocSharedSeq` / `deallocSharedSeq` / `toSeq` from
+  `ffi/alloc.nim`, `cborFreeShared`, `eventQueueLen`, and the `git_version`
+  define: no call sites outside their own tests.
+- Nimble tasks `genbindings_example`, `test_alloc`, `test_ffi`, `test_serial`
+  and `bench_codec`, plus the unused `taskpools` dependency in `ffi.nimble` and
+  both example `.nimble` files. The example `.nimble` files keep `build` only:
+  their `genbindings_*` copies duplicated the root tasks.
 
 ### Fixed
 - **An `{.ffiEvent.}` payload that is not a struct generates valid bindings**
@@ -183,183 +356,16 @@ All notable changes to this project are documented in this file.
 - **A relative `-d:ffiOutputDir` resolves against the compiled source**, not the
   compiler's working directory, which is not a stable base: the same flag wrote
   to a different place depending on where the build was invoked from.
-
-### Added
-- `ffi/ffi_wake.nim`: a level-triggered wake signal whose handle a host can wait
-  on, built on each OS's own primitive (eventfd on Linux, a kqueue with an
-  `EVFILT_USER` event on macOS and the BSDs, a manual-reset Event on Windows).
-  Nothing uses it yet; it is the base for the upcoming `<lib>_poll`.
-- `declareLibrary` exports `<lib>_shutdown()`, declared in the generated C and
-  C++ headers and wrapped by the Rust crate as `<Lib>Ctx::shutdown()`. It stops
-  every context the pool still holds, the `{.ffiStatic.}` one included, and
-  returns 0 when they all stopped. A context the host still owned runs its
-  `{.ffiDtor.}` on the way out and is then quarantined, so a later call on it
-  fails instead of queueing to a thread that is gone.
-- Fix: an `{.ffi.}` object with exported fields (`name*: string`) generated
+- An `{.ffi.}` object with exported fields (`name*: string`) generated
   `name*` as the C/C++/Rust field name and CBOR key; it is now `name`.
-- Fix (C++ bindings): `uint32_t`, `uint16_t`, `uint8_t`, `int16_t`, `int8_t` and
+- C++ bindings: `uint32_t`, `uint16_t`, `uint8_t`, `int16_t`, `int8_t` and
   `float` fields and params get CBOR codecs (they were ambiguous or missing);
   the narrow decoders refuse out-of-range values. Raw calls are `::`-qualified,
   so a method named like its export (`waku_relay_publish`) no longer hides it.
   A `create()` that times out destroys the context the ctor still settles.
-- Experimental reverse FFI (#153). `{.ffiReverse.}` declares a bodyless proc
-  that the host implements at runtime through `<lib>_set_<wire>_impl` and
-  answers through `<lib>_reverse_reply`, under a per-call deadline.
-  `{.ffiReverseEvent.}` declares a handler that runs when the host calls
-  `<lib>_emit_<wire>`. The C, C++ and Rust bindings get typed helpers: the C
-  ones that encode return `NIMFFI_RET_ERR` with the reason in a `char** err`,
-  and the C++ and Rust ones return `Result<void>` / `Result<(), String>` whose
-  error names the operation, the wire name and the encode error or
-  `NIMFFI_RET_*` code.
-- Host implementations run on per-context reverse worker threads
-  (`-d:ffiReverseWorkers`, default 1), never on the FFI thread, and may block.
-  An implementation is called with `(ctx, call_id, args, args_len, user_data)`,
-  where `ctx` is the token of the context that made the call; the C reply
-  helpers take it, so a reply deferred past a destroy fails cleanly. At most
-  `-d:ffiReverseQueueDepth` calls (default 1024) wait for one. A worker stuck past
-  `ReverseWorkerStallMs` emits `reverse_worker_blocked`; an unanswered or
-  queue-full call emits `reverse_call_timeout`. A recycle that
-  outlasts a running implementation quarantines the slot with
-  `RecycleFailure.ReverseImplBlocked`.
-- `<lib>_set_<wire>_impl` takes a `release` callback: the library owns
-  `user_data` and releases it after the last running invocation, so replacing
-  an implementation from any thread, or from inside itself, is safe. The C++
-  and Rust bindings use it, and catch an exception or a panic in the
-  implementation. Replies are first-wins, lengths are checked before use, and
-  a reverse call fails at once once a recycle or shutdown has begun.
-- `ffiReverseImplemented(wire)` and `ffiReverseMissing(wires)` tell code on the
-  FFI processing thread which host implementations are registered, so a library
-  can reject an unfulfilled interface up front instead of on its first call.
-  They return a `Result`, an error off the FFI thread, and are meaningful in a
-  request the host sends after registering, not in the `{.ffiCtor.}`. Wire
-  names resolve to impl ids at compile time.
-- Fix: `<lib>_set_<wire>_impl` compiles when its `{.ffiReverse.}` proc is in
+- `<lib>_set_<wire>_impl` compiles when its `{.ffiReverse.}` proc is in
   another module than `declareLibrary`; `release` resolved to chronos'
   `AsyncLock` / `AsyncSemaphore` overloads instead of the export's parameter.
-- Each `{.ffi.}` proc's `##` doc comment reaches the generated C header as a
-  `/** ... */` block above the declaration and its wrapper.
-- `genBindings()` fails compilation when a library declares an `{.ffiCtor.}` but
-  no `{.ffiDtor.}`, so the context a constructor builds always has a way to be
-  released.
-- `{.ffiEvent.}` now accepts multiple parameters. The macro synthesises and
-  registers an envelope object (`<WireNamePascalCase>Payload`) whose fields are
-  the parameters and dispatches an instance of it, so multi-field events no
-  longer need a hand-written payload type. A single parameter still rides the
-  wire directly (a scalar, or an existing `{.ffi.}` object). The foreign
-  bindings gain the envelope as a first-class struct plus a typed handler.
-- `{.ffiExport.}`, for simple synchronous C exports, from the 0.2 line. Each
-  wrapper carries `raises: []` and catches every exception of the body, because
-  an exception must not cross the C ABI. A return type with no C ABI mapping is
-  a compile error. `int` maps to `long long`, so a 64-bit value keeps its full
-  width. A `string` return rides in a buffer that belongs to the calling thread
-  and stays valid until that thread calls another string export.
-- Pooled FFI contexts are recycled instead of destroyed. Each slot builds its
-  worker thread, its event thread and its signal fds once, then reuses them, so
-  repeated create/destroy no longer churns fds past `FD_SETSIZE`. The `ffiDtor`
-  asks the FFI thread to drain the in-flight handlers, free the library and
-  return the slot, while the threads stay alive. A recycle also fails every
-  request still queued for that slot, because such a request carries the
-  `userData` of a host that is gone.
-- `{.ffi.}` now picks the path from the shape of the signature. One pragma
-  covers the context method, the static call, the synchronous export, the
-  destructor and the event. `ffi/internal/ffi_route.nim` holds the rules:
-
-  | Shape | Path |
-  |---|---|
-  | The first parameter is the library type or an `{.ffiHandle.}` type | Context method |
-  | No receiver, and the result is `Future[Result[T, string]]` | Static call |
-  | No parameters, and the result is a plain Nim type | Synchronous export |
-  | A library receiver, and no result or `Future[void]` | Destructor |
-  | A payload parameter, and no result | Event |
-
-  Every shape that the router claims failed to compile under any other pragma
-  before, so the router only turns a compile error into the intended meaning.
-
-  `{.ffiStatic.}`, `{.ffiExport.}`, `{.ffiDtor.}` and `{.ffiEvent.}` still work.
-  Each one now asserts its shape and names the right pragma when the shape does
-  not match.
-
-  `{.ffiCtor.}` stays explicit, because its shape is not free. A ctor differs
-  from a static call by one token: the type inside `Result`. A static call that
-  returns the library type builds today and exports a working C symbol, so a
-  router would silently give it the ctor ABI instead.
-
-### Changed
-- **FFI parameter names no longer collide with generated request internals.**
-  Names such as `callback`, `userData`, `T`, and `request` remain available to
-  user APIs and keep their original CBOR field names.
-- **Cross-compiled bindings now land in `ffiOutputDir`.** `genBindings` joined
-    paths with the target OS's separator, so building for another OS wrote
-    backslash-named files into the working directory. `nim check` now fails with a
-    diagnostic instead of silently skipping generation; pass
-    `--experimental:vmopsDanger`, or generate with `nim c --compileOnly`.
-- **The generated `NIMFFI_RET_*` codes come from the Nim constants.** The four
-  codes were typed by hand in the C template, the C++ template and the Rust
-  generator, and they had already drifted: the C header defined
-  `NIMFFI_RET_ERROR` where every other copy defined `NIMFFI_RET_ERR`. All three
-  generators now render their block from `ffi/ret_codes.nim`, so the C header
-  spells the failure code `NIMFFI_RET_ERR` and the Rust crate gains the
-  `NIMFFI_RET_ERR` constant it lacked. A C host that used the old name must
-  rename it.
-- **`<lib>_ctx_destroy` now takes the library's threads down with the last
-  context.** A destroy still recycles, handing the slot's thread pair to the next
-  owner; once no context is live the pool joins that pair, and the next create
-  restarts it. Before, those threads outlived every destroy, so the C runtime
-  finalized the library under them and the process crashed at exit. A cycle still
-  costs no fd: the slot keeps its `ThreadSignalPtr`s, and each thread closes its
-  chronos dispatcher on the way out.
-- **The event-queue defines are `ffi`-prefixed.** `-d:EventQueueCapacity`,
-  `-d:MaxEventPayloadBytes` and `-d:MaxEventNameBytes` are now
-  `-d:ffiEventQueueCapacity`, `-d:ffiMaxEventPayloadBytes` and
-  `-d:ffiMaxEventNameBytes`, so they cannot collide with another package's
-  defines. The Nim constant names are unchanged.
-- **A submit now has two limits, and fails instead of accepting without bound.**
-  The ingress queue took every request a producer offered, so a producer faster
-  than the FFI thread — or any producer once that thread is wedged — grew memory
-  without bound, and no request carried a maximum size. A submit is rejected once
-  its ingress queue holds `-d:ffiRequestQueueDepth` (1024) requests, or once its
-  payload passes `-d:ffiMaxRequestPayloadBytes` (8 MiB). Ingress is sharded over
-  16 queues, so a context holds at most 16384 requests. The payload cap measures
-  the CBOR buffer the request owns. Both limits come back as the error the
-  submit already returns, which the generated entry points report as `RET_ERR` through the
-  callback, so a host that stays under the limits sees no change. Raise either
-  define if your host needs more.
-
-### Removed
-- **`NimFfiStr` and its `nimffi_str()` wrapper are gone from the C binding.** A
-  Nim `string`/`cstring` now maps to a plain `const char*`, so a request field
-  takes a string literal directly (`EchoRequest req = {"hello"}`) and a reply
-  string is read without `.data`. The pointer-to-length pair only ever carried
-  a length C could already get from `strlen`, at the cost of a wrapper call at
-  every call site. The one behaviour lost is a string carrying embedded NUL
-  bytes, which now truncates at the first one — `seq[byte]`/`NimFfiBytes`
-  remains the binary-safe type. C++, Rust and Go bindings are unaffected; they
-  never used these types.
-- **The `abi = c` wire is gone; CBOR is the only wire.** `declareLibrary` takes
-  the library name and its type alone, and no annotation accepts an
-  `"abi = ..."` argument. With it go the `_CWire` companions and their codec
-  (`c_macro_helpers.nim`, `c_wire.nim`), the CBOR-free scalar fast path
-  (`ffi_scalar.nim`, `-d:ffiAllowScalarSkip`), the second C header shape
-  (`generateCAbiLibHeader`), `examples/echo/c_abi_bindings/`, and the
-  `*_c_abi_*` tasks, tests and CI jobs, along with the `bench_codec` benchmark
-  that compared the two wires. A 0.3.x library that declared `abi = c` moves to
-  CBOR by dropping the argument and regenerating its bindings.
-- **`ffi/logging.nim`**, 98 vendored lines that every FFI thread called on
-  start. Each call re-installed the process-global chronicles writer, so up to
-  32 threads raced on it, and the module reconfigured the log level of the host
-  that loads the library. The repo compiles with a single chronicles sink, so
-  the writer install was a no-op anyway and only the level change survived.
-  A host configures chronicles itself.
-- `declareLibrary`'s `headerBanner` argument, which nothing passed.
-- `SharedSeq` / `allocSharedSeq` / `deallocSharedSeq` / `toSeq` from
-  `ffi/alloc.nim`, `cborFreeShared`, `eventQueueLen`, and the `git_version`
-  define: no call sites outside their own tests.
-- Nimble tasks `genbindings_example`, `test_alloc`, `test_ffi`, `test_serial`
-  and `bench_codec`, plus the unused `taskpools` dependency in `ffi.nimble` and
-  both example `.nimble` files. The example `.nimble` files keep `build` only:
-  their `genbindings_*` copies duplicated the root tasks.
-
-### Fixed
 - **A call that carries a nil or stale handle before the library is initialized
   no longer segfaults.** The context guard of every `{.ffi.}` proc answers a
   token it cannot resolve with `RET_ERR` and the message `ctx is not a valid FFI
@@ -443,9 +449,6 @@ All notable changes to this project are documented in this file.
 - A `{.ffi.}` constructor that failed after `createFFIContext` returned nil and
   left its slot claimed for the life of the process. Both ABI paths now recycle
   the slot before they return.
-- The `abi = c` wrappers leaked their reply box on every send failure: `freeBox`
-  runs only in the reply trampoline, which a rejected send never reaches. One
-  trigger is sticky — once `eventQueueStuck` latches, every later call fails.
 - Every `c_malloc` result in the runtime is checked. An out-of-memory condition
   used to become a nil dereference; it now becomes an error the host receives
   through its callback.
@@ -470,19 +473,35 @@ All notable changes to this project are documented in this file.
   `<lib>_add_event_listener` no longer deadlocks the event thread. The dispatch
   held the non-reentrant registry lock across the callbacks, so a listener that
   dropped itself waited on the thread it ran on. The dispatch now calls the
-  listeners off a snapshot with the lock released, and the removed listener gets
-  one last delivery from that snapshot. A remove from another thread still waits
-  the delivery out, so the `userData` of a listener stays safe to free as soon as
-  the remove returns. Under `--mm:refc` a listener may only remove, not add: a
-  registration grows the registry, and the event thread must not allocate into
-  the thread-local heap that owns it.
-  A remove from inside a callback cannot wait for its own dispatch, so it returns
-  at once. If it drops a different listener, the snapshot in flight can still
-  deliver to that listener, and its `userData` must stay alive until the dispatch
-  ends. The generated wrappers (`<lib>_ctx_remove_event_listener` in C,
-  `removeEventListener` in C++, `remove_event_listener` in Rust) release the box
-  that holds the handler, so call them from inside a callback only for the
-  listener that runs.
+  listeners off a snapshot with the lock released. A remove from another thread
+  still waits the delivery out, so the `userData` of a listener stays safe to
+  free as soon as the remove returns. A remove from inside a callback returns at
+  once, and the dispatch in flight skips a listener that is no longer
+  registered (#249), so a callback can remove a sibling listener too.
+- **A `<lib>_destroy` of a context from one of its own callbacks fails at once**
+  (#250). Reply callbacks run on the FFI thread of their context and listeners
+  on its event thread, so that destroy waited on itself: it stalled for 15 s,
+  returned `RET_ERR` and quarantined the slot. It now returns `RET_ERR` at once
+  and the context stays usable. A callback can still destroy another context.
+- **A context token stays clear of the first page** (#189). The first tokens of
+  a process were values like `0x20`, and a host in a garbage-collected language
+  holds the token in a pointer variable: Go ended the process with `invalid
+  pointer found on stack`.
+- **Nim 2.2.12 and later: no heap corruption after a callback under ORC**
+  (#167). The foreign-thread GC teardown ran on the FFI and event threads, which
+  keep allocating afterwards, and Nim 2.2.12 made that teardown release the
+  thread's memory region. It is skipped there.
+- **Recycles under churn** (#190, #191, #192, #194). With many threads creating
+  and destroying contexts, a completed recycle could be reported as failed, or
+  wait out its 15 s and quarantine a healthy slot. The first request of the next
+  owner of a slot could be rejected as recycled, or wait 100 ms. A recycle now
+  ends when the caller's own claim ends, rejects only the requests of the owner
+  being recycled, and the FFI thread drains its queue before it waits.
+- **Poll mode: the next owner of a slot no longer polls a rejected reply of the
+  previous one** (#281).
+- **A `{.ffi.}` call after `<lib>_shutdown` and a new create no longer reads
+  freed memory** (#282). The `{.ffiStatic.}` context left `myLib` pointing into
+  its ended FFI thread, and a reused slot kept that address.
 
 ## [0.3.0] - 2026-07-24
 

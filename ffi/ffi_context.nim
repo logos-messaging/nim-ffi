@@ -226,7 +226,7 @@ proc closeDispatcherHook() {.gcsafe, raises: [].} =
     {.
       error:
         "this chronos has no closeThreadDispatcher, so each FFI thread leaks its dispatcher; " &
-        "pin the chronos of nimble.lock, or pass -d:ignoreLeakCloseDispatcher to accept the leak"
+        "use chronos >= 4.6.0, or pass -d:ignoreLeakCloseDispatcher to accept the leak"
     .}
 
   when defined(gcDestructors):
